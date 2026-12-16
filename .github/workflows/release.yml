@@ -1,0 +1,28 @@
+name: Release
+
+# Push a tag like v0.2.0 to build whatgrew.exe and attach it to a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --release
+      - run: cargo build --release
+      - name: Package
+        shell: pwsh
+        run: |
+          Copy-Item target/release/whatgrew.exe whatgrew.exe
+          (Get-FileHash whatgrew.exe -Algorithm SHA256).Hash.ToLower() + "  whatgrew.exe" | Out-File -Encoding ascii whatgrew.exe.sha256
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" whatgrew.exe whatgrew.exe.sha256 --generate-notes --title "${{ github.ref_name }}"

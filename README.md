@@ -1,0 +1,192 @@
+# what-grew
+
+**Your disk lost 14 GB this week. Which folder ate it?**
+
+`whatgrew` is a small, open source disk cleaner for Windows, built for developer and ML machines
+but useful on any PC. It answers two questions:
+
+1. **What grew?** It snapshots folder sizes and shows the few folders that explain the change,
+   not a list of every parent folder. It is useful from the first run: one snapshot already
+   shows which folders gained new files in the past week.
+2. **What can I safely remove?** It knows where 39 tools keep their caches: pip, uv, npm,
+   Hugging Face, PyTorch, Gradle, Cargo, Playwright, VS Code, JetBrains, the main browsers,
+   Discord and Slack, GPU shader caches, and more. It also finds `node_modules`, venvs and Rust
+   `target` folders in projects you have not touched for a month, old installers in
+   Downloads, and old IDE or SDK versions that a newer one has replaced. Each item says in
+   plain words what removing it costs you.
+
+Nothing is deleted by default. Cleaned items are **moved to a quarantine on the same drive**,
+which is instant. You can restore them with one key, and the space is freed when you purge
+them.
+
+Real output from one machine, comparing two snapshots 14 hours apart (paths shortened):
+
+```
+> whatgrew grew --since 1h --min-mb 100
+From Thu 10 Dec 22:49 to Fri 11 Dec 13:03 (14 h)
+  C:\Users\me                              +1.5 GB  now 121 GB
+
+   +1.9 GB  ~\AppData\Local\Ollama\updates_v2\3039692b... (new)  [ollama-updates]
+   -545 MB  ~\AppData\Local\BraveSoftware\Brave-Browser\Application\158.1.100.62 (gone)
+```
+
+The same machine, first run, before any second snapshot existed:
+
+```
+> whatgrew grew
+Only one snapshot, so this shows files created in the 7 days before it.
+
+  C:\Users\me                             +14.2 GB  now 121 GB
+   +1.9 GB  ~\AppData\Local\Ollama\updates_v2\3039692b... (new)
+   +1.3 GB  ~\AppData\Local\Temp (spread inside)  [temp]
+   +1.2 GB  ~\AppData\Local\Programs\Ollama\lib\ollama\cuda_v12 (new)
+   +556 MB  ~\AppData\Local\BraveSoftware\Brave-Browser\Application\159.1.101.63\Installer (new)
+   +529 MB  ~\AppData\Roaming\Zoom\bin (new)
+```
+
+And what it offers to clean there (`whatgrew scan`): 22.9 GB that whatgrew can clean, 7.8 GB of
+it suggested. It also lists 30.6 GB of Docker disk and a 12.3 GB hibernation file, which it only
+measures and explains.
+
+## Install
+
+Download `whatgrew.exe` from Releases and put it anywhere on your PATH. It is one ~2 MB file
+with no installer and no runtime. Or build it:
+
+```powershell
+cargo install --git https://github.com/ralegionc/what-grew
+```
+
+## Use
+
+```powershell
+whatgrew                      # interactive view (opens at once; scans in the background)
+whatgrew snap                 # measure your folders now (about 20 s for 120 GB)
+whatgrew schedule             # let Task Scheduler take a snapshot every day at 13:00
+whatgrew grew --since 7d      # what changed over the last week
+whatgrew grew --recent        # new files in the week before the newest snapshot
+whatgrew scan --items         # what can be cleaned, item by item (changes nothing)
+whatgrew clean --suggested    # dry run of everything suggested
+whatgrew clean pip npm        # dry run of two caches
+whatgrew clean hf:Qwen --yes  # quarantine only the Hugging Face models matching "Qwen"
+whatgrew quarantine list
+whatgrew quarantine restore <batch>
+whatgrew quarantine purge <batch> --yes        # free the space for good
+whatgrew snap --purge-older 14d                # snapshot and auto-purge old batches
+whatgrew config --add-root D:\ --add-project-root D:\code
+```
+
+Keys in the interactive view:
+
+| Tab | Keys |
+|---|---|
+| 1 What grew | `Enter` on a folder jumps to the rule that can clean it, `[` `]` pick the snapshot to compare with, `w` switches between comparison and new files, `s` takes a snapshot |
+| 2 Clean | `→` `←` open and close a rule, `Space` selects an item or a whole rule, `a` selects the suggestions, `c` quarantines, `D` deletes immediately (after a confirm), `R` rescans |
+| 3 Quarantine | `r` restores a batch, `p` purges it |
+
+## Suggestions
+
+`a` in the view and `clean --suggested` pick only what is easy to justify:
+
+- every item of a **safe** rule (the tool rebuilds it by itself);
+- **superseded versions**: within the same folder, `PyCharm2024.3` when `PyCharm2025.2` is
+  there, `chromium-1200` when `chromium-1228` is there, Gradle `8.2` caches next to `9.1.0`.
+  Versions are compared as numbers, so 10 beats 9;
+- build folders in **projects untouched for 30 days** (configurable).
+
+Large items you might still use, like Hugging Face models, are never suggested. You select
+those yourself.
+
+## How safe is it?
+
+Every rule has one of three safety levels:
+
+| Level | Meaning | Examples |
+|---|---|---|
+| **safe** | The tool rebuilds it by itself, cheaply | pip, uv, npm, Bun, Go build cache, browser caches, Discord and Slack caches, temp files older than 3 days, crash dumps, error reports |
+| **re-download** | Comes back on next use, but may mean a long download or rebuild | Hugging Face models, Gradle, Maven, Playwright browsers, Android system images, GPU shader caches, old installers in Downloads, old project `node_modules` |
+| **manual** | Measured only. whatgrew shows the right command and never touches it | Docker and WSL virtual disks, conda and pnpm stores (hard-linked), Ollama models, rustup, Recycle Bin, hiberfil.sys, Windows Update |
+
+Guard rails, all covered by tests:
+
+- Only paths a rule produced can be touched, and each one must sit strictly inside the rule's
+  folder. Drive roots, your profile, Windows, Program Files and AppData themselves are refused
+  outright.
+- Symlinks and junctions are never followed. OneDrive "online only" files are not counted as
+  used space.
+- The project finder only flags `node_modules` next to a `package.json`, venvs with a
+  `pyvenv.cfg`, and `target` folders with a `Cargo.toml` and Cargo's `CACHEDIR.TAG`. It never
+  enters hidden folders such as `.vscode` or `.cursor`, whose extensions also have
+  `node_modules`, and it never enters build outputs.
+- Files in use (an open browser, a running app) are skipped and reported, not forced.
+- Restoring never overwrites. If the tool has already recreated its cache, the old copy comes
+  back next to it as `<name>.restored-<batch>`.
+- Locations follow your settings: `HF_HOME`, `PIP_CACHE_DIR` (and `cache-dir` in `pip.ini`),
+  `npm_config_cache`, `CARGO_HOME`, `GRADLE_USER_HOME`, `OLLAMA_MODELS` and others. If you moved
+  a cache to another drive, both the old and new locations are shown.
+
+## How "what grew" works
+
+A snapshot records every folder of at least 2 MB, up to 12 levels below each root, in a small
+JSON file (about 600 KB for a 120 GB profile). For each folder it also records how many bytes
+are in files **created** in the previous 7 days.
+
+To explain a change, whatgrew starts at each root and descends into every subfolder whose own
+change is at least the threshold (50 MB in the view). A folder is reported when none of its
+subfolders explains its change. When big subfolders explain only part of it, the rest is
+reported as *spread inside*. The reported changes add up to the total, so nothing is counted
+twice.
+
+With only one snapshot, the same method runs on the bytes in new files. This uses creation
+time, not modification time. A three-month-old 30 GB Docker disk that was written to today is
+not new data, and an earlier version that used modification time listed it as +30.6 GB.
+
+Limits:
+
+- The new-files view cannot see deletions or files that only grew in place. The comparison
+  view sees both.
+- A folder below 2 MB in the older snapshot shows as *new*, so its growth is overstated by at
+  most 2 MB.
+- Hard-linked files are counted once per link.
+- Sizes are file sizes, not space allocated on disk.
+
+## Where things live
+
+Snapshots, settings and the quarantine index go in `%LOCALAPPDATA%\whatgrew`. Set
+`WHATGREW_HOME` to put them elsewhere. Quarantined items stay on their own drive: in
+`whatgrew\quarantine\store` on the data folder's drive, and in `X:\.whatgrew-quarantine` on any
+other drive.
+
+## Adding a cache
+
+Rules live in [`src/rules.rs`](src/rules.rs) as plain data:
+
+- an id;
+- default paths, with `%VAR%`, `~`, one `*` per path component, and `*:` for every drive;
+- the environment variables that move the cache;
+- a kind: `Contents`, `Subdirs`, `OlderThan(days)`, `OldFiles { days, exts }`, `Info` or
+  `Total`;
+- a safety level, a short note and the official clean command.
+
+Tests check that every *manual* rule is information-only and that no text uses an em dash. Pull
+requests for more tools are welcome.
+
+## Development
+
+```powershell
+cargo test     # 22 tests: sizing, snapshots, attribution, rules, quarantine, and the UI driven by keys
+cargo clippy --all-targets -- -D warnings
+```
+
+CI runs both on Windows, Linux and macOS. Pushing a tag such as `v0.2.0` builds `whatgrew.exe`
+and attaches it, with a SHA-256 checksum, to a GitHub release.
+
+## Status
+
+Windows first. The code is meant to build on Linux and macOS, and the XDG and
+`~/Library/Caches` paths are included, but Task Scheduler and most rules are Windows-only.
+Not tested yet: the `schedule` command creating a real task (only `--print` has been run).
+
+## License
+
+MIT
