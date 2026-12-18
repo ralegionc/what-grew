@@ -8,16 +8,63 @@ but useful on any PC. It answers two questions:
 1. **What grew?** It snapshots folder sizes and shows the few folders that explain the change,
    not a list of every parent folder. It is useful from the first run: one snapshot already
    shows which folders gained new files in the past week.
-2. **What can I safely remove?** It knows where 39 tools keep their caches: pip, uv, npm,
+2. **What can I safely remove?** It knows where 41 tools keep their caches: pip, uv, npm,
    Hugging Face, PyTorch, Gradle, Cargo, Playwright, VS Code, JetBrains, the main browsers,
    Discord and Slack, GPU shader caches, and more. It also finds `node_modules`, venvs and Rust
    `target` folders in projects you have not touched for a month, old installers in
    Downloads, and old IDE or SDK versions that a newer one has replaced. Each item says in
    plain words what removing it costs you.
 
-Nothing is deleted by default. Cleaned items are **moved to a quarantine on the same drive**,
-which is instant. You can restore them with one key, and the space is freed when you purge
-them.
+Nothing is deleted straight away. Removed items go to an **Undo box** on the same drive, which
+is instant. You can put them back with one click. The box empties itself after 7 days, or you
+can empty it right away to get the space back.
+
+## For everyone: the browser app
+
+![The whatgrew browser app](docs/screenshot.png)
+
+Double-click `whatgrew.exe`. Your web browser opens a page that runs entirely on your own PC:
+
+- **How full your drives are**, as a bar per drive.
+- **One button**, "Free up 7.8 GB", that removes only the easy calls: leftovers apps rebuild by
+  themselves, old versions replaced by newer ones, and packages in coding projects you have not
+  opened for a month. A confirm box lists what goes, in plain words, before anything happens.
+- **What has been filling your disk**, with readable names ("Ollama › updates_v2", not a
+  hash) and a *Show folder* button that opens it in Explorer.
+- **Everything it found**, grouped with plain names like "Website leftovers in your browsers"
+  and "Old installers in Downloads". Each group has a one-line explanation and a coloured
+  label: green *Safe to remove*, yellow *Comes back when needed*, blue *For your information
+  only*. Tick exactly what you want.
+- **Why your disk is full, in one sentence**: "Most of the space we can explain is AI models
+  (18.6 GB), the hibernation file (12.3 GB) and coding tools and packages (9.4 GB)."
+- **Repeat downloads** (`setup (1).exe` next to `setup.exe`, only when the contents match) and
+  **big files you may have forgotten** (over 1 GB, unchanged for a year). Big files are your
+  own, so they are shown with a *Show* button and never removed for you.
+- **The Undo box**, with *Put back* and *Empty now*. Emptying tells you the result: "Drive C:
+  had 114 GB free, now 121 GB."
+- **What whatgrew has done**: a short log of every removal, put-back and emptying, and how much
+  space it has given back so far.
+- **What whatgrew never touches**: documents, photos, passwords, installed programs, your code,
+  and anything it does not recognise.
+- A three-point welcome on first start, and an *Add to Start menu* button.
+
+## Keep it around
+
+```powershell
+whatgrew install          # copy to your programs folder, add a Start menu shortcut, measure daily
+whatgrew install --remove # undo all of that
+whatgrew note --sample    # see what the weekly notification looks like
+```
+
+After `install`, whatgrew measures your folders every day at 13:00. Once a week, if your disk
+grew by 2 GB or more, Windows shows a short note: "Your disk grew 6.1 GB this week, mostly
+Ollama › updates_v2 (+1.9 GB)." Turn it off with `"weekly_note": false` in the config.
+
+It opens with your last results at once and checks again in the background, filling in each
+area as soon as it is measured. Close the tab and the program stops by itself a couple of
+minutes later. Nothing leaves your computer: the page only talks to whatgrew on
+`127.0.0.1`, and only the window whatgrew opened can use it, because it needs a secret key
+created at each start.
 
 Real output from one machine, comparing two snapshots 14 hours apart (paths shortened):
 
@@ -60,7 +107,8 @@ cargo install --git https://github.com/ralegionc/what-grew
 ## Use
 
 ```powershell
-whatgrew                      # interactive view (opens at once; scans in the background)
+whatgrew                      # the browser app (the default; also: whatgrew web --port 8123 --no-open)
+whatgrew tui                  # the same in the terminal
 whatgrew snap                 # measure your folders now (about 20 s for 120 GB)
 whatgrew schedule             # let Task Scheduler take a snapshot every day at 13:00
 whatgrew grew --since 7d      # what changed over the last week
@@ -76,7 +124,7 @@ whatgrew snap --purge-older 14d                # snapshot and auto-purge old bat
 whatgrew config --add-root D:\ --add-project-root D:\code
 ```
 
-Keys in the interactive view:
+Keys in the terminal view (`whatgrew tui`):
 
 | Tab | Keys |
 |---|---|
@@ -86,7 +134,7 @@ Keys in the interactive view:
 
 ## Suggestions
 
-`a` in the view and `clean --suggested` pick only what is easy to justify:
+The big button in the browser app, `a` in the terminal view and `clean --suggested` pick only what is easy to justify:
 
 - every item of a **safe** rule (the tool rebuilds it by itself);
 - **superseded versions**: within the same folder, `PyCharm2024.3` when `PyCharm2025.2` is
@@ -152,8 +200,9 @@ Limits:
 
 ## Where things live
 
-Snapshots, settings and the quarantine index go in `%LOCALAPPDATA%\whatgrew`. Set
-`WHATGREW_HOME` to put them elsewhere. Quarantined items stay on their own drive: in
+Snapshots, settings, the last scan (so the app opens instantly) and the Undo box index go in
+`%LOCALAPPDATA%\whatgrew`. Set
+`WHATGREW_HOME` to put them elsewhere. Items in the Undo box stay on their own drive: in
 `whatgrew\quarantine\store` on the data folder's drive, and in `X:\.whatgrew-quarantine` on any
 other drive.
 
@@ -174,18 +223,28 @@ requests for more tools are welcome.
 ## Development
 
 ```powershell
-cargo test     # 22 tests: sizing, snapshots, attribution, rules, quarantine, and the UI driven by keys
+cargo test     # 27 tests, including one that runs the real web server and checks its security gates
 cargo clippy --all-targets -- -D warnings
 ```
 
 CI runs both on Windows, Linux and macOS. Pushing a tag such as `v0.2.0` builds `whatgrew.exe`
 and attaches it, with a SHA-256 checksum, to a GitHub release.
 
+## Speed
+
+A check of 39 kinds of leftovers takes about 7 seconds on a warm disk and about 20 seconds
+right after a restart. Almost all of that is the disk listing hundreds of thousands of tiny
+files in package caches. More threads did not help (measured: 7.4 to 8.4 s from 16 to 64
+threads). Reading faster would need direct access to the drive's file table, which needs admin
+rights. So the app hides the wait instead: it shows the previous results immediately, refreshes
+each area as soon as it is measured, and runs the daily folder measurement after the check
+rather than at the same time. Set `WHATGREW_TIMING=1` to see how long each area takes.
+
 ## Status
 
 Windows first. The code is meant to build on Linux and macOS, and the XDG and
 `~/Library/Caches` paths are included, but Task Scheduler and most rules are Windows-only.
-Not tested yet: the `schedule` command creating a real task (only `--print` has been run).
+Not tested yet: `schedule` and `install` creating a real task and shortcut (only `--print` has been run). The exe is not code-signed yet, so Windows SmartScreen warns on first run.
 
 ## License
 

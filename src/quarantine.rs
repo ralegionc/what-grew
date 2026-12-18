@@ -141,6 +141,7 @@ pub fn quarantine(home: &Path, items: &[(&str, &Item)]) -> Result<Outcome> {
     }
     if !batch.entries.is_empty() {
         save(home, &batch)?;
+        crate::activity::log(home, "removed", out.bytes, out.done);
     } else {
         out.batch = None;
     }
@@ -243,6 +244,7 @@ pub fn restore(home: &Path, id: &str) -> Result<Outcome> {
         }
     }
     finish(home, &b)?;
+    crate::activity::log(home, "put back", out.bytes, out.done);
     Ok(out)
 }
 
@@ -262,6 +264,7 @@ pub fn purge(home: &Path, id: &str) -> Result<Outcome> {
         }
     }
     finish(home, &b)?;
+    crate::activity::log(home, "emptied", out.bytes, out.done);
     Ok(out)
 }
 

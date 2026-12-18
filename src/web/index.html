@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>whatgrew: free up space</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232a5bd7'/%3E%3Cpath d='M16 44h32M22 44V30M32 44V20M42 44V34' stroke='white' stroke-width='6' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #ffffff; --ink: #1d2433; --soft: #5b6475; --line: #e3e6eb;
+    --green: #1f8a52; --green-bg: #e7f6ee; --amber: #9a6400; --amber-bg: #fff4dc;
+    --blue: #2a5bd7; --blue-bg: #e9efff; --red: #c0392b; --accent: #2a5bd7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12151b; --card: #1b2029; --ink: #e8ebf1; --soft: #9aa3b5; --line: #2b313d;
+      --green: #4cc38a; --green-bg: #173326; --amber: #e3b04b; --amber-bg: #33290f;
+      --blue: #7ea2ff; --blue-bg: #1c2747; --red: #ff7b6b; --accent: #7ea2ff;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); }
+  main { max-width: 980px; margin: 0 auto; padding: 24px 20px 80px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  h1 { font-size: 26px; margin: 0; }
+  h1 small { font-weight: 400; color: var(--soft); font-size: 16px; margin-left: 8px; }
+  h2 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--soft); margin: 0 0 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; margin-top: 18px; }
+  .row { display: flex; align-items: center; gap: 12px; }
+  .grow { flex: 1; min-width: 0; }
+  .muted { color: var(--soft); }
+  .small { font-size: 14px; }
+  button { font: inherit; cursor: pointer; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--ink); padding: 8px 14px; }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); font-size: 18px; padding: 12px 24px; font-weight: 600; }
+  button.link { border: none; background: none; color: var(--accent); padding: 2px 4px; }
+  button.danger { color: var(--red); }
+
+  .disks { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 14px; }
+  .disk { min-width: 220px; flex: 1; }
+  .bar { height: 12px; border-radius: 6px; background: var(--line); overflow: hidden; margin: 6px 0 4px; }
+  .bar > div { height: 100%; background: var(--accent); }
+  .bar.low > div { background: var(--red); }
+
+  .hero { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
+  .big { font-size: 40px; font-weight: 700; line-height: 1.1; }
+  .status { display: flex; align-items: center; gap: 10px; color: var(--soft); font-size: 14px; margin-top: 10px; }
+  .spinner { width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .progress { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; width: 160px; }
+  .progress > div { height: 100%; background: var(--accent); transition: width .3s; }
+
+  .grew-item { display: grid; grid-template-columns: 90px 1fr auto; gap: 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+  .grew-item:first-of-type { border-top: none; }
+  .delta { font-weight: 700; text-align: right; }
+  .up { color: var(--red); } .down { color: var(--green); }
+  .gbar { height: 6px; border-radius: 3px; background: var(--red); opacity: .55; margin-top: 4px; }
+  .path { font-size: 12px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  details.group { border-top: 1px solid var(--line); padding: 4px 0; }
+  details.group:first-of-type { border-top: none; }
+  summary { list-style: none; cursor: pointer; padding: 10px 0; }
+  summary::-webkit-details-marker { display: none; }
+  .icon { font-size: 26px; width: 36px; text-align: center; }
+  .size { font-weight: 700; min-width: 80px; text-align: right; }
+  .pill { font-size: 12px; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+  .pill.safe { background: var(--green-bg); color: var(--green); }
+  .pill.redownload { background: var(--amber-bg); color: var(--amber); }
+  .pill.manual { background: var(--blue-bg); color: var(--blue); }
+  .what { margin: 0 0 8px 48px; color: var(--soft); font-size: 14px; }
+  .items { margin-left: 48px; }
+  .it { display: grid; grid-template-columns: 26px 1fr auto auto; gap: 10px; align-items: center; padding: 6px 0; font-size: 14px; border-top: 1px dashed var(--line); }
+  .it .note { color: #8e44ad; font-size: 12px; }
+  .tag { font-size: 11px; color: var(--green); border: 1px solid var(--green); border-radius: 6px; padding: 0 5px; margin-left: 6px; }
+  code { font: 13px Consolas, monospace; background: var(--bg); padding: 2px 6px; border-radius: 6px; display: inline-block; margin: 2px 0; }
+  input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
+
+  .sticky { position: sticky; bottom: 12px; margin-top: 18px; background: var(--card); border: 1px solid var(--accent); border-radius: 14px; padding: 12px 18px; box-shadow: 0 6px 24px rgba(0,0,0,.12); }
+  .toast { padding: 12px 16px; border-radius: 12px; margin-top: 18px; background: var(--green-bg); color: var(--green); display: flex; gap: 12px; align-items: center; }
+  .toast.error { background: #fdecea; color: var(--red); }
+  .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .modal { background: var(--card); border-radius: 16px; padding: 24px; max-width: 560px; width: 100%; max-height: 85vh; overflow: auto; }
+  .modal ul { padding-left: 20px; font-size: 14px; }
+  .faq dt { font-weight: 600; margin-top: 12px; }
+  .faq dd { margin: 2px 0 0; color: var(--soft); }
+  .hidden { display: none !important; }
+  .summary { font-size: 17px; margin: 14px 0 0; padding: 12px 16px; border-radius: 12px; background: var(--blue-bg); }
+  .tour { border-color: var(--accent); }
+  .tour ol { margin: 8px 0 12px; padding-left: 22px; }
+  .tour li { margin: 6px 0; }
+  .act { display: grid; grid-template-columns: 110px 1fr auto; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 14px; }
+  .act:first-child { border-top: none; }
+  .never { columns: 2; font-size: 14px; color: var(--soft); padding-left: 18px; }
+  @media (max-width: 640px) { .never { columns: 1; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>whatgrew <small>keeps your disk tidy, with undo</small></h1>
+    <div class="row small">
+      <button class="link" id="btn-help">How does this work?</button>
+      <button class="link" id="btn-rescan">Check again</button>
+    </div>
+  </header>
+
+  <div class="disks" id="disks"></div>
+
+  <div id="toast"></div>
+
+  <section class="card tour hidden" id="tour">
+    <h2>Welcome! Three things to know</h2>
+    <ol>
+      <li><b>The big blue button</b> removes only the easy calls: leftovers that apps rebuild by themselves and old versions replaced by newer ones. It shows you the list first.</li>
+      <li><b>The coloured labels</b> tell you the cost: green is free, yellow may need a re-download, blue is for your information and whatgrew leaves it alone.</li>
+      <li><b>Nothing is gone for good straight away.</b> Removed items wait in the Undo box at the bottom for 7 days, and <i>Put back</i> returns them exactly where they were.</li>
+    </ol>
+    <div class="row"><button class="primary" style="font-size:16px;padding:8px 18px" id="btn-tour">Got it</button><button class="link" id="btn-never-tour">What does whatgrew never touch?</button></div>
+  </section>
+
+  <section class="card">
+    <div class="hero">
+      <div class="grow">
+        <div class="muted" id="hero-label">You can safely free up</div>
+        <div class="big" id="hero-size">…</div>
+        <div class="muted small" id="hero-detail"></div>
+      </div>
+      <button class="primary" id="btn-free" disabled>Free up space</button>
+    </div>
+    <div class="status" id="status"></div>
+    <div class="summary hidden" id="summary"></div>
+  </section>
+
+  <section class="card" id="grew-card">
+    <h2>What has been filling your disk</h2>
+    <p class="sub" id="grew-sub"></p>
+    <div id="grew"></div>
+  </section>
+
+  <section class="card">
+    <h2>Everything we found</h2>
+    <p class="sub">Open a row to see what it is and pick exactly what to remove. Items marked <span class="tag">suggested</span> are the ones the big button removes.</p>
+    <div id="groups"></div>
+  </section>
+
+  <div class="sticky hidden" id="selbar">
+    <div class="row">
+      <div class="grow"><b id="sel-size"></b> <span class="muted" id="sel-count"></span></div>
+      <button class="link" id="btn-clear">Clear</button>
+      <button class="primary" id="btn-clean-sel" style="font-size:16px;padding:8px 18px">Remove selected</button>
+    </div>
+  </div>
+
+  <section class="card" id="undo-card">
+    <h2>Undo box</h2>
+    <p class="sub" id="undo-sub"></p>
+    <div id="undo"></div>
+  </section>
+
+  <section class="card">
+    <h2>What whatgrew has done</h2>
+    <p class="sub" id="act-sub"></p>
+    <div id="activity"></div>
+  </section>
+
+  <section class="card">
+    <h2>What whatgrew never touches</h2>
+    <p class="sub">It only removes things it recognises by their exact location. Everything else is left alone, including:</p>
+    <ul class="never">
+      <li>Your documents, photos, music and videos</li>
+      <li>Your desktop and anything you saved yourself</li>
+      <li>Browser passwords, history, bookmarks and cookies</li>
+      <li>Installed programs and their settings</li>
+      <li>Your chat messages (they live on the apps' servers)</li>
+      <li>Your code, in any project</li>
+      <li>Windows system files</li>
+      <li>Anything it does not recognise</li>
+    </ul>
+    <p class="small muted">"Big files you may have forgotten" are shown so you can find them, never removed for you.</p>
+  </section>
+
+  <section class="card hidden" id="install-card">
+    <div class="row" style="flex-wrap:wrap">
+      <div class="grow"><h2>Keep whatgrew handy</h2><p class="sub" style="margin:0">Add it to the Start menu. It will also measure your folders once a day, so it can tell you what grew, and send a short note once a week if your disk filled up quickly. Remove it any time with <code>whatgrew install --remove</code>.</p></div>
+      <button id="btn-install">Add to Start menu</button>
+    </div>
+  </section>
+</main>
+
+<div class="modal-bg hidden" id="modal"><div class="modal" id="modal-body"></div></div>
+
+<script>
+const TOKEN = "__TOKEN__";
+let S = null;                 // latest state from the app
+let selected = new Set();     // item keys the user ticked
+let open = new Set();         // group ids the user expanded
+let busy = false;
+
+const $ = id => document.getElementById(id);
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v !== null && v !== undefined && v !== false) e.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k !== null && k !== undefined) e.append(k.nodeType ? k : document.createTextNode(k));
+  return e;
+}
+function size(n) {
+  const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; n = Math.abs(n);
+  while (n >= 1024 && i < 4) { n /= 1024; i++; }
+  return i === 0 ? `${n} B` : `${n >= 100 ? n.toFixed(0) : n.toFixed(1)} ${u[i]}`;
+}
+async function api(path, body) {
+  const r = await fetch(path, { method: body === undefined ? "GET" : "POST", headers: { "X-Token": TOKEN, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+function allItems() { return S ? S.groups.flatMap(g => g.items.map(i => ({ ...i, group: g }))) : []; }
+
+function render(force) {
+  if (!S) return;
+  // Disks
+  $("disks").replaceChildren(...S.disks.map(d => {
+    const used = (d.total - d.free) / d.total;
+    return el("div", { class: "disk" },
+      el("div", { class: "row small" }, el("b", {}, `Drive ${d.drive}`), el("span", { class: "grow" }), el("span", { class: "muted" }, `${size(d.free)} free of ${size(d.total)}`)),
+      el("div", { class: "bar" + (d.free / d.total < 0.1 ? " low" : "") }, el("div", { style: `width:${(used * 100).toFixed(1)}%` })));
+  }));
+
+  // Message
+  const m = S.message;
+  $("toast").replaceChildren(...(m ? [el("div", { class: "toast" + (m.error ? " error" : "") }, el("span", { class: "grow" }, m.text), el("button", { class: "link", onclick: () => api("/api/dismiss", {}).then(refresh) }, "OK"))] : []));
+
+  // Hero
+  const scanning = S.scanning;
+  $("hero-size").textContent = S.groups.length || !scanning ? size(S.suggested) : "Checking…";
+  $("hero-detail").textContent = S.suggested > 0
+    ? "Leftovers that rebuild themselves, old versions replaced by newer ones, and packages in old coding projects. Nothing personal."
+    : (scanning ? "" : "Nothing obvious to remove right now. Have a look at the list below.");
+  $("btn-free").disabled = !!scanning || S.suggested === 0 || busy;
+  $("btn-free").textContent = S.suggested > 0 ? `Free up ${size(S.suggested)}` : "Free up space";
+  $("summary").textContent = S.summary || "";
+  $("summary").classList.toggle("hidden", !S.summary);
+  $("tour").classList.toggle("hidden", !S.tour);
+  $("install-card").classList.toggle("hidden", !S.can_install || S.installed);
+  const st = [];
+  if (scanning) {
+    st.push(el("div", { class: "spinner" }), `Checking your PC… ${scanning.done} of ${scanning.of} areas done (${scanning.secs}s)`,
+      el("div", { class: "progress" }, el("div", { style: `width:${Math.round(100 * scanning.done / scanning.of)}%` })));
+    if (S.checked) st.push(el("span", {}, ` Showing results from ${S.checked} meanwhile.`));
+  } else if (S.checked) st.push(`Last checked ${S.checked}.`);
+  if (S.snapshotting !== null && S.snapshotting !== undefined) st.push(el("span", {}, ` Measuring your folders (${S.snapshotting}s)…`));
+  $("status").replaceChildren(...st);
+
+  // Redraw a section only when its data changed, so clicks are never lost mid-redraw.
+  const sel = [...selected].sort().join("\n") + busy + !!S.scanning;
+  const parts = { grew: JSON.stringify([S.grew, S.snapshotting === null]), groups: JSON.stringify(S.groups) + sel, undo: JSON.stringify([S.undo, S.activity]) };
+  if (force || parts.grew !== drawn.grew) renderGrew();
+  if (force || parts.groups !== drawn.groups) { renderGroups(); renderSelection(); }
+  if (force || parts.undo !== drawn.undo) { renderUndo(); renderActivity(); }
+  drawn = parts;
+}
+let drawn = {};
+
+function renderGrew() {
+  const g = S.grew;
+  if (!g) {
+    $("grew-sub").textContent = S.snapshotting !== null && S.snapshotting !== undefined
+      ? "Measuring your folders for the first time. This takes about 20 seconds per 100 GB."
+      : "Not measured yet.";
+    $("grew").replaceChildren();
+    return;
+  }
+  $("grew-sub").textContent = g.mode === "compare"
+    ? `Changes between ${g.from} and ${g.to}: ${g.total >= 0 ? "+" : "-"}${size(g.total)} in total.`
+    : `New files from the last ${g.days} days (${size(g.total)}). Tomorrow this becomes a real before-and-after comparison.`;
+  const max = Math.max(1, ...g.changes.map(c => Math.abs(c.delta)));
+  if (!g.changes.length) { $("grew").replaceChildren(el("p", { class: "muted" }, "No folder changed by more than 100 MB. Nice and steady.")); return; }
+  $("grew").replaceChildren(...g.changes.map(c => el("div", { class: "grew-item" },
+    el("div", { class: "delta " + (c.delta >= 0 ? "up" : "down") }, (c.delta >= 0 ? "+" : "−") + size(c.delta)),
+    el("div", { class: "grow" },
+      el("div", {}, c.name, c.kind === "gone" ? el("span", { class: "muted small" }, "  (removed)") : null),
+      el("div", { class: "gbar", style: `width:${Math.max(2, 100 * Math.abs(c.delta) / max)}%;${c.delta < 0 ? "background:var(--green)" : ""}` }),
+      el("div", { class: "path", title: c.path }, c.cause ? `${c.cause} · ${c.path}` : c.path)),
+    el("button", { class: "link small", onclick: () => api("/api/reveal", { path: c.path }) }, "Show folder"))));
+}
+
+function renderGroups() {
+  const box = $("groups");
+  if (!S.groups.length) { box.replaceChildren(el("p", { class: "muted" }, S.scanning ? "Looking around…" : "Nothing found.")); return; }
+  box.replaceChildren(...S.groups.map(g => {
+    const cleanable = g.items.filter(i => i.cleanable);
+    const ticked = cleanable.filter(i => selected.has(i.key)).length;
+    const groupBox = cleanable.length ? el("input", {
+      type: "checkbox", title: "Select all in this group",
+      onclick: e => { e.stopPropagation(); const on = e.target.checked; cleanable.forEach(i => on ? selected.add(i.key) : selected.delete(i.key)); render(); }
+    }) : el("span", { style: "width:18px" });
+    if (groupBox.tagName === "INPUT") { groupBox.checked = ticked > 0 && ticked === cleanable.length; groupBox.indeterminate = ticked > 0 && ticked < cleanable.length; }
+    const d = el("details", { class: "group", ...(open.has(g.id) ? { open: "" } : {}) },
+      el("summary", {}, el("div", { class: "row" },
+        groupBox,
+        el("span", { class: "icon" }, g.icon),
+        el("div", { class: "grow" }, el("div", {}, g.title), el("div", { class: "small muted" }, `${g.items.length} item${g.items.length === 1 ? "" : "s"}`)),
+        el("span", { class: "pill " + g.safety }, g.safety_text),
+        el("span", { class: "size" }, size(g.bytes)))),
+      el("p", { class: "what" }, g.what),
+      g.commands.length ? el("div", { class: "what" }, "How to clean it yourself:", el("br"), ...g.commands.map(c => [el("code", {}, c), el("br")])) : null,
+      el("div", { class: "items" }, ...g.items.filter(i => i.bytes >= 4096).slice(0, 200).map(i => {
+        const cb = i.cleanable ? el("input", { type: "checkbox", onclick: e => { e.target.checked ? selected.add(i.key) : selected.delete(i.key); render(); } }) : el("span");
+        if (i.cleanable) cb.checked = selected.has(i.key);
+        return el("div", { class: "it" }, cb,
+          el("div", { class: "grow" }, el("div", {}, i.title, i.suggested ? el("span", { class: "tag" }, "suggested") : null),
+            i.note ? el("div", { class: "note" }, i.note.replace("superseded by", "replaced by newer")) : null),
+          !i.cleanable && i.path ? el("button", { class: "link small", onclick: () => api("/api/reveal", { path: i.path }) }, "Show") : el("span", { class: "muted small" }, i.used === "-" ? "" : `changed ${i.used}`),
+          el("span", { class: "size" }, size(i.bytes)));
+      }), g.items.length > 200 ? el("p", { class: "muted small" }, `…and ${g.items.length - 200} more`) : null));
+    d.addEventListener("toggle", () => d.open ? open.add(g.id) : open.delete(g.id));
+    return d;
+  }));
+}
+
+function renderSelection() {
+  const items = allItems().filter(i => selected.has(i.key));
+  // Forget ticks for items that no longer exist.
+  const live = new Set(allItems().map(i => i.key)); for (const k of [...selected]) if (!live.has(k)) selected.delete(k);
+  $("selbar").classList.toggle("hidden", items.length === 0);
+  $("sel-size").textContent = size(items.reduce((a, i) => a + i.bytes, 0)) + " selected";
+  $("sel-count").textContent = `(${items.length} item${items.length === 1 ? "" : "s"})`;
+  $("btn-clean-sel").disabled = !!S.scanning || busy;
+}
+
+function renderUndo() {
+  const keep = S.auto_empty_days;
+  $("undo-sub").textContent = S.undo.length
+    ? `Removed items wait here first, so you can change your mind. ${size(S.held)} is held. ${keep ? `Each batch empties itself after ${keep} days` : "Empty it"} to get the space back.`
+    : `Nothing here. When you remove something it waits here ${keep ? `for ${keep} days ` : ""}so you can put it back.`;
+  const rows = S.undo.map(b => el("details", { class: "group" },
+    el("summary", {}, el("div", { class: "row" },
+      el("span", { class: "icon" }, "📥"),
+      el("div", { class: "grow" }, el("div", {}, `Removed ${b.when}`), el("div", { class: "small muted" }, `${b.count} items${b.frees_on ? ` · empties itself on ${b.frees_on}` : ""}`)),
+      el("span", { class: "size" }, size(b.bytes)),
+      el("button", { onclick: e => { e.preventDefault(); act("/api/restore", { id: b.id }); } }, "Put back"),
+      el("button", { class: "danger", onclick: e => { e.preventDefault(); confirmEmpty(b.id, b.bytes); } }, "Empty now"))),
+    el("div", { class: "items" }, ...b.entries.slice(0, 50).map(e => el("div", { class: "it", style: "grid-template-columns:1fr auto" },
+      el("div", {}, e.name, el("div", { class: "path" }, e.what)), el("span", { class: "size" }, size(e.bytes)))))));
+  if (S.undo.length > 1) rows.push(el("div", { class: "row", style: "margin-top:10px" }, el("span", { class: "grow" }),
+    el("button", { class: "danger", onclick: () => confirmEmpty(null, S.held) }, `Empty everything (${size(S.held)})`)));
+  $("undo").replaceChildren(...rows);
+}
+
+function renderActivity() {
+  const words = { "removed": "Moved to the Undo box", "put back": "Put back", "emptied": "Emptied, space freed", "deleted": "Removed for good" };
+  $("act-sub").textContent = S.freed_total > 0
+    ? `whatgrew has given you back ${size(S.freed_total)} so far.`
+    : (S.activity.length ? "No space given back yet: it comes back when the Undo box is emptied." : "Nothing yet. Every removal, put-back and emptying shows up here.");
+  $("activity").replaceChildren(...S.activity.map(a => el("div", { class: "act" },
+    el("span", { class: "muted" }, a.when), el("span", {}, `${words[a.what] || a.what}: ${a.count} item${a.count === 1 ? "" : "s"}`), el("span", { class: "size" }, size(a.bytes)))));
+}
+
+function modal(...content) { $("modal-body").replaceChildren(...content); $("modal").classList.remove("hidden"); }
+function closeModal() { $("modal").classList.add("hidden"); }
+$("modal").addEventListener("click", e => { if (e.target.id === "modal") closeModal(); });
+
+function confirmClean(keys) {
+  const items = allItems().filter(i => keys.includes(i.key));
+  const total = items.reduce((a, i) => a + i.bytes, 0);
+  const byGroup = {};
+  for (const i of items) (byGroup[i.group.title] ??= { n: 0, b: 0, s: i.group.safety_text }).n++, byGroup[i.group.title].b += i.bytes;
+  modal(
+    el("h2", {}, `Remove ${size(total)}?`),
+    el("ul", {}, ...Object.entries(byGroup).map(([t, v]) => el("li", {}, `${t}: ${size(v.b)} `, el("span", { class: "muted" }, `(${v.s.toLowerCase()})`)))),
+    el("p", { class: "small muted" }, "Your own documents, photos and anything whatgrew does not recognise are never touched. ", el("button", { class: "link small", onclick: () => { closeModal(); neverTouch(); } }, "See the full list")),
+    el("p", { class: "small muted" }, `Everything goes to the Undo box first. You can put it back with one click${S.auto_empty_days ? `, until it empties itself in ${S.auto_empty_days} days` : ""}. Close your browsers and chat apps first so their leftovers can be removed too.`),
+    el("div", { class: "row" }, el("span", { class: "grow" }),
+      el("button", { onclick: closeModal }, "Cancel"),
+      el("button", { class: "primary", onclick: () => { closeModal(); act("/api/clean", { keys }, true); } }, "Remove")));
+}
+function confirmEmpty(id, bytes) {
+  modal(el("h2", {}, `Empty ${size(bytes)} for good?`),
+    el("p", {}, "This gives you the space back right away. You will not be able to put these items back."),
+    el("div", { class: "row" }, el("span", { class: "grow" }), el("button", { onclick: closeModal }, "Cancel"),
+      el("button", { class: "primary", style: "background:var(--red);border-color:var(--red)", onclick: () => { closeModal(); act("/api/empty", { id }); } }, "Empty")));
+}
+function help() {
+  modal(el("h2", {}, "How whatgrew works"),
+    el("dl", { class: "faq" },
+      el("dt", {}, "What does it remove?"), el("dd", {}, "Only leftovers it recognises: copies that apps keep to run faster, old temporary files, downloads of programs you already installed, old versions replaced by newer ones. It never touches your documents, photos or anything it does not recognise."),
+      el("dt", {}, "What do the coloured labels mean?"), el("dd", {}, "Green: safe, the app rebuilds it by itself. Yellow: comes back when needed but may need a download (for example an AI model). Blue: shown for information only; whatgrew does not remove it and tells you how to do it yourself."),
+      el("dt", {}, "Can I undo?"), el("dd", {}, "Yes. Removed items wait in the Undo box. Click Put back to return them exactly where they were."),
+      el("dt", {}, "When do I get the space back?"), el("dd", {}, "When the Undo box is emptied: by itself after a few days, or straight away with Empty now."),
+      el("dt", {}, "What is 'What has been filling your disk'?"), el("dd", {}, "whatgrew measures your folders once a day and shows which ones grew since. On the first day it shows the folders with the most new files."),
+      el("dt", {}, "Does anything leave my PC?"), el("dd", {}, "No. This page talks only to the whatgrew program on your own computer.")),
+    el("div", { class: "row" }, el("span", { class: "grow" }), el("button", { class: "primary", onclick: closeModal }, "Got it")));
+}
+
+async function act(path, body, clearSel) {
+  busy = true; render();
+  try {
+    const r = await api(path, body);
+    if (clearSel) selected.clear();
+    if (r && r.text && !S.message) S.message = { text: r.text, error: !r.ok };
+  } catch (e) { S.message = { text: "Something went wrong: " + e.message, error: true }; }
+  busy = false; await refresh();
+}
+
+$("btn-free").onclick = () => confirmClean(allItems().filter(i => i.suggested).map(i => i.key));
+$("btn-clean-sel").onclick = () => confirmClean([...selected]);
+$("btn-clear").onclick = () => { selected.clear(); render(); };
+$("btn-rescan").onclick = () => api("/api/scan", {}).then(refresh);
+$("btn-help").onclick = help;
+function neverTouch() { document.querySelector(".never").scrollIntoView({ behavior: "smooth", block: "center" }); }
+$("btn-tour").onclick = () => api("/api/tour-done", {}).then(refresh);
+$("btn-never-tour").onclick = neverTouch;
+$("btn-install").onclick = () => act("/api/install", {});
+
+let timer = null;
+async function refresh() {
+  clearTimeout(timer);
+  try { S = await api("/api/state"); render(false); }
+  catch (e) {
+    $("status").replaceChildren("whatgrew has stopped. Start it again to continue.");
+    return;
+  }
+  const working = S.scanning || (S.snapshotting !== null && S.snapshotting !== undefined);
+  timer = setTimeout(refresh, working ? 800 : 5000);
+}
+refresh();
+</script>
+</body>
+</html>

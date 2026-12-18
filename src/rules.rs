@@ -43,6 +43,12 @@ pub enum Kind {
     Total,
     /// One item per file directly in the root with one of these extensions, older than `days`.
     OldFiles { days: u64, exts: &'static [&'static str] },
+    /// Files of at least `min_mb` anywhere below the root, unchanged for `days`. Your own
+    /// files, so always information only.
+    BigFiles { min_mb: u64, days: u64 },
+    /// Repeat downloads directly in the root: `name (1).ext` next to `name.ext`, same size and
+    /// same first and last 64 KB.
+    Copies,
 }
 
 /// Rules whose subfolders are versions of the same thing (PyCharm2024.3, PyCharm2025.2),
@@ -490,6 +496,28 @@ pub static RULES: &[Rule] = &[
         commands: &[],
     },
     Rule {
+        id: "copies",
+        name: "Repeat downloads",
+        group: "Everyday apps",
+        safety: Safety::Safe,
+        about: "Files downloaded twice, like setup (1).exe next to setup.exe with the same contents. The original stays.",
+        env: &[],
+        paths: &["~/Downloads"],
+        kind: Kind::Copies,
+        commands: &[],
+    },
+    Rule {
+        id: "bigfiles",
+        name: "Big files you may have forgotten",
+        group: "Your files",
+        safety: Safety::Manual,
+        about: "Your own files over 1 GB that have not changed in a year: videos, disk images, archives. whatgrew never removes these; have a look and decide.",
+        env: &[],
+        paths: &["~/Downloads", "~/Videos", "~/Desktop", "~/Documents"],
+        kind: Kind::BigFiles { min_mb: 1024, days: 365 },
+        commands: &["Use Show folder to open it, then delete what you do not need"],
+    },
+    Rule {
         id: "recyclebin",
         name: "Recycle Bin",
         group: "Windows",
@@ -709,6 +737,77 @@ pub fn pretty(rule_id: &str, name: &str) -> String {
     name.to_string()
 }
 
+/// Big, old files below `dir`, skipping hidden folders, program folders and code projects.
+fn find_big(dir: &Path, min: u64, cutoff: SystemTime, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 8 {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        let name = e.file_name().to_string_lossy().to_lowercase();
+        if ft.is_dir() {
+            let skip = name.starts_with('.')
+                || ["node_modules", "target", ".venv", "venv", "site-packages", "appdata", "my music", "my pictures", "my videos"].contains(&name.as_str());
+            if !skip {
+                find_big(&e.path(), min, cutoff, depth + 1, out);
+            }
+        } else if ft.is_file() {
+            if let Ok(m) = e.metadata() {
+                let old = m.modified().map(|t| t < cutoff).unwrap_or(false);
+                if m.len() >= min && old {
+                    out.push(e.path());
+                }
+            }
+        }
+    }
+}
+
+/// `setup (1).exe` -> `setup.exe`; `report(2).pdf` -> `report.pdf`.
+fn original_name(name: &str) -> Option<String> {
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    let stem = stem.strip_suffix(')')?;
+    let open = stem.rfind('(')?;
+    let n = &stem[open + 1..];
+    if n.is_empty() || n.len() > 3 || !n.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!("{}{ext}", stem[..open].trim_end()))
+}
+
+fn same_contents(a: &Path, b: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else { return false };
+    if ma.len() != mb.len() || ma.len() == 0 {
+        return false;
+    }
+    let chunk = |p: &Path, from_end: bool| -> Option<Vec<u8>> {
+        let mut f = fs::File::open(p).ok()?;
+        let n = ma.len().min(65536);
+        if from_end {
+            f.seek(SeekFrom::End(-(n as i64))).ok()?;
+        }
+        let mut buf = vec![0; n as usize];
+        f.read_exact(&mut buf).ok()?;
+        Some(buf)
+    };
+    [false, true].iter().all(|&end| matches!((chunk(a, end), chunk(b, end)), (Some(x), Some(y)) if x == y))
+}
+
+/// Pairs of (copy, original) among the files of one folder.
+fn repeat_downloads(kids: &[(PathBuf, bool)]) -> Vec<(PathBuf, PathBuf)> {
+    kids.iter()
+        .filter(|(_, d)| !d)
+        .filter_map(|(p, _)| {
+            let orig = p.with_file_name(original_name(&p.file_name()?.to_string_lossy())?);
+            (orig.is_file() && same_contents(p, &orig)).then(|| (p.clone(), orig))
+        })
+        .collect()
+}
+
 pub fn discover(rule: &'static Rule) -> Option<Found> {
     let roots = resolve_roots(rule);
     if roots.is_empty() {
@@ -740,6 +839,24 @@ pub fn discover(rule: &'static Rule) -> Option<Found> {
                         let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
                         items.push(item(name, root, vec![p], true));
                     }
+                }
+            }
+            Kind::BigFiles { min_mb, days } => {
+                let cutoff = SystemTime::now() - Duration::from_secs(days * 86400);
+                let mut big = vec![];
+                find_big(root, min_mb * 1024 * 1024, cutoff, 0, &mut big);
+                for p in big {
+                    let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    let parent = p.parent().unwrap_or(root).to_path_buf();
+                    items.push(item(name, &parent, vec![p], false));
+                }
+            }
+            Kind::Copies => {
+                for (copy, original) in repeat_downloads(&kids) {
+                    let name = copy.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    let mut it = item(name, root, vec![copy], true);
+                    it.note = Some(format!("same as {}", original.file_name().unwrap_or_default().to_string_lossy()));
+                    items.push(it);
                 }
             }
             Kind::Subdirs | Kind::Info => {
@@ -873,11 +990,6 @@ fn mark_superseded(items: &mut [Item]) {
     }
 }
 
-pub fn discover_all() -> Vec<Found> {
-    let mut v: Vec<Found> = RULES.par_iter().filter_map(discover).filter(|f| !f.items.is_empty()).collect();
-    v.sort_by_key(|f| std::cmp::Reverse(f.bytes()));
-    v
-}
 
 /// Which rule a path belongs to (for annotating growth), if any.
 pub fn rule_for(path: &Path, roots: &[(&'static Rule, PathBuf)]) -> Option<&'static Rule> {
@@ -903,7 +1015,7 @@ mod tests {
             assert!(seen.insert(r.id), "duplicate rule id {}", r.id);
             assert!(!r.about.contains('\u{2014}') && !r.name.contains('\u{2014}'));
             if r.safety == Safety::Manual {
-                assert!(matches!(r.kind, Kind::Info | Kind::Total), "{} is manual, so it must be info-only", r.id);
+                assert!(matches!(r.kind, Kind::Info | Kind::Total | Kind::BigFiles { .. }), "{} is manual, so it must be info-only", r.id);
             }
         }
     }
@@ -967,5 +1079,21 @@ mod tests {
         let mut names: Vec<String> = discover(&R).unwrap().items.into_iter().map(|i| i.label).collect();
         names.sort();
         assert_eq!(names, vec!["Win.ISO", "setup.exe"]);
+    }
+
+    #[test]
+    fn repeat_downloads_need_same_contents() {
+        assert_eq!(original_name("setup (1).exe").as_deref(), Some("setup.exe"));
+        assert_eq!(original_name("report(12).pdf").as_deref(), Some("report.pdf"));
+        assert_eq!(original_name("notes (draft).txt"), None);
+        assert_eq!(original_name("plain.txt"), None);
+        let d = tempfile::tempdir().unwrap();
+        for (n, body) in [("a.exe", "same"), ("a (1).exe", "same"), ("b.zip", "one"), ("b (1).zip", "two")] {
+            fs::write(d.path().join(n), body).unwrap();
+        }
+        let kids = children(d.path());
+        let pairs = repeat_downloads(&kids);
+        assert_eq!(pairs.len(), 1, "only the identical copy counts");
+        assert!(pairs[0].0.ends_with("a (1).exe"));
     }
 }

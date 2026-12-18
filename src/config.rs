@@ -21,6 +21,10 @@ pub struct Config {
     pub project_age_days: f64,
     /// Number of snapshots to keep.
     pub keep_snapshots: usize,
+    /// Empty undo-box batches automatically after this many days (0 = never).
+    pub auto_empty_days: u64,
+    /// Show a Windows notification once a week when the disk grew by 2 GB or more.
+    pub weekly_note: bool,
 }
 
 impl Default for Config {
@@ -33,6 +37,8 @@ impl Default for Config {
             depth: 12,
             project_age_days: 30.0,
             keep_snapshots: 120,
+            auto_empty_days: 7,
+            weekly_note: true,
         }
     }
 }

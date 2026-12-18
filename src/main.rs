@@ -10,11 +10,15 @@ mod rules;
 mod size;
 mod snapshot;
 mod tui;
+mod web;
+mod activity;
+mod notify;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use config::Config;
 use rules::{Found, Safety};
+use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -27,8 +31,33 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Open the interactive view (the default).
-    Ui,
+    /// Open the app in your web browser (the default).
+    Web {
+        /// Port to listen on (127.0.0.1 only). 0 picks a free one.
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// Do not open a browser window.
+        #[arg(long)]
+        no_open: bool,
+    },
+    /// Copy whatgrew to your user programs folder, add it to the Start menu and take a
+    /// snapshot every day at 13:00 (which also sends the weekly note).
+    Install {
+        /// Undo it: remove the shortcut, the daily task and the installed copy.
+        #[arg(long)]
+        remove: bool,
+        /// Show what would happen without doing it.
+        #[arg(long)]
+        print: bool,
+    },
+    /// Show this week's note now, if there is one (or a sample with --sample).
+    Note {
+        #[arg(long)]
+        sample: bool,
+    },
+    /// Open the interactive view in this terminal.
+    #[command(alias = "ui")]
+    Tui,
     /// Measure the configured folders and save a snapshot.
     Snap {
         /// Folders to measure instead of the configured ones.
@@ -136,17 +165,31 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let home = paths::data_dir();
     let cfg = Config::load(&home);
-    match cli.cmd.unwrap_or(Cmd::Ui) {
-        Cmd::Ui => tui::run(&home, &cfg),
+    match cli.cmd.unwrap_or(Cmd::Web { port: 0, no_open: false }) {
+        Cmd::Web { port, no_open } => web::run(&home, &cfg, port, !no_open),
+        Cmd::Tui => tui::run(&home, &cfg),
+        Cmd::Install { remove, print } => install(remove, print).map(|lines| lines.iter().for_each(|l| println!("{l}"))),
+        Cmd::Note { sample } => {
+            match (sample, notify::weekly_text(&home)) {
+                (true, _) => notify::show("whatgrew", "Your disk grew 6.1 GB this week, mostly Ollama › updates_v2 (+1.9 GB). Open whatgrew to see what can go."),
+                (false, Some(t)) => notify::show("whatgrew", &t),
+                (false, None) => println!("Nothing to report: less than 2 GB of growth over the last week, or not a week of snapshots yet."),
+            }
+            Ok(())
+        }
         Cmd::Snap { roots, purge_older } => {
             let roots = if roots.is_empty() { cfg.roots.clone() } else { roots };
             let s = take_snapshot(&home, &cfg, &roots)?;
             println!("Snapshot of {} in {} folders saved: {}", fmt::bytes(s.total()), s.dirs.len(), s.taken_at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M"));
-            if let Some(age) = purge_older {
+            let age = purge_older.or((cfg.auto_empty_days > 0).then(|| format!("{}d", cfg.auto_empty_days)));
+            if let Some(age) = age {
                 let o = quarantine::purge_older(&home, fmt::parse_duration(&age)?)?;
                 if o.done > 0 {
                     println!("Purged {} quarantined items older than {age}, freeing {}", o.done, fmt::bytes(o.bytes));
                 }
+            }
+            if cfg.weekly_note {
+                notify::weekly(&home);
             }
             Ok(())
         }
@@ -179,7 +222,7 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&c)?);
             Ok(())
         }
-        Cmd::Schedule { at, remove, print } => schedule(&at, remove, print),
+        Cmd::Schedule { at, remove, print } => schedule(&at, remove, print, &std::env::current_exe()?),
     }
 }
 
@@ -272,18 +315,46 @@ fn grew(home: &std::path::Path, cfg: &Config, since: &str, min_mb: u64, now: boo
 }
 
 pub fn discover(cfg: &Config, with_projects: bool) -> Vec<Found> {
-    let mut f = rules::discover_all();
-    if with_projects {
-        if let Some(p) = projects::discover(&cfg.project_roots, cfg.project_age_days) {
-            if !p.items.is_empty() {
-                f.push(p);
-            }
-        }
-    }
+    let all = std::sync::Mutex::new(Vec::new());
+    discover_each(cfg, with_projects, |f| all.lock().unwrap().push(f));
+    let mut f = all.into_inner().unwrap();
     f.sort_by_key(|f| std::cmp::Reverse(f.bytes()));
     f
 }
 
+/// Run every rule (and the project search) in parallel, handing each result to `on` as soon
+/// as it is ready, so a UI can fill in progressively. Set WHATGREW_TIMING=1 to print timings.
+pub fn discover_each(cfg: &Config, with_projects: bool, on: impl Fn(Found) + Sync) {
+    use rayon::prelude::*;
+    let timing = std::env::var_os("WHATGREW_TIMING").is_some();
+    let on = &on;
+    rayon::join(
+        || {
+            rules::RULES.par_iter().for_each(|r| {
+                let t0 = Instant::now();
+                let found = rules::discover(r);
+                if timing {
+                    eprintln!("{:>7.2}s  {}", t0.elapsed().as_secs_f64(), r.id);
+                }
+                if let Some(f) = found.filter(|f| !f.items.is_empty()) {
+                    on(f);
+                }
+            })
+        },
+        || {
+            if with_projects {
+                let t0 = Instant::now();
+                let p = projects::discover(&cfg.project_roots, cfg.project_age_days);
+                if timing {
+                    eprintln!("{:>7.2}s  projects", t0.elapsed().as_secs_f64());
+                }
+                if let Some(p) = p.filter(|p| !p.items.is_empty()) {
+                    on(p);
+                }
+            }
+        },
+    );
+}
 fn scan(cfg: &Config, items: bool, no_projects: bool, json: bool) -> Result<()> {
     let t0 = Instant::now();
     let found = discover(cfg, !no_projects);
@@ -373,6 +444,9 @@ fn clean(home: &std::path::Path, cfg: &Config, targets: &[String], yes: bool, pe
         return Ok(());
     }
     let o = if permanent { quarantine::delete_now(&picked)? } else { quarantine::quarantine(home, &picked)? };
+    if permanent {
+        activity::log(home, "deleted", o.bytes, o.done);
+    }
     report(&o, permanent);
     Ok(())
 }
@@ -433,11 +507,69 @@ fn quarantine_cmd(home: &std::path::Path, a: QAction) -> Result<()> {
     Ok(())
 }
 
-fn schedule(at: &str, remove: bool, print: bool) -> Result<()> {
+/// Where `install` puts things: (installed exe, Start menu shortcut).
+pub fn install_paths() -> Option<(PathBuf, PathBuf)> {
+    let local = std::env::var_os("LOCALAPPDATA")?;
+    let roaming = std::env::var_os("APPDATA")?;
+    Some((
+        PathBuf::from(local).join("Programs").join("whatgrew").join("whatgrew.exe"),
+        PathBuf::from(roaming).join(r"Microsoft\Windows\Start Menu\Programs\whatgrew.lnk"),
+    ))
+}
+
+pub fn is_installed() -> bool {
+    install_paths().is_some_and(|(exe, lnk)| exe.exists() && lnk.exists())
+}
+
+/// Install or remove; returns what was done (or would be, with `print`), in plain words.
+pub fn install(remove: bool, print: bool) -> Result<Vec<String>> {
+    if !cfg!(windows) {
+        bail!("install is for Windows; on Linux or macOS put whatgrew on your PATH");
+    }
+    let (exe, lnk) = install_paths().ok_or_else(|| anyhow::anyhow!("LOCALAPPDATA or APPDATA is not set"))?;
+    let me = std::env::current_exe()?;
+    let mut said = vec![];
+    if remove {
+        said.push(format!("Remove the Start menu shortcut {}", lnk.display()));
+        said.push("Remove the daily whatgrew-snapshot task".into());
+        said.push(format!("Remove {}", exe.display()));
+        if !print {
+            let _ = fs::remove_file(&lnk);
+            let _ = schedule("13:00", true, false, &exe);
+            if exe != me {
+                let _ = fs::remove_file(&exe);
+            }
+        }
+        return Ok(said);
+    }
+    said.push(format!("Copy whatgrew to {}", exe.display()));
+    said.push(format!("Add a Start menu shortcut {}", lnk.display()));
+    said.push("Measure your folders every day at 13:00 (Task Scheduler), with a note once a week if your disk grew".into());
+    if print {
+        return Ok(said);
+    }
+    if exe != me {
+        fs::create_dir_all(exe.parent().unwrap())?;
+        fs::copy(&me, &exe)?;
+    }
+    // A .lnk through the Windows Script Host; paths travel in environment variables.
+    let ps = "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:WG_LNK); $s.TargetPath=$env:WG_EXE; $s.Description='See what filled your disk and free up space, with undo'; $s.Save()";
+    let st = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+        .env("WG_LNK", &lnk)
+        .env("WG_EXE", &exe)
+        .status()?;
+    if !st.success() {
+        bail!("could not create the Start menu shortcut");
+    }
+    schedule("13:00", false, false, &exe)?;
+    Ok(said)
+}
+
+fn schedule(at: &str, remove: bool, print: bool, exe: &std::path::Path) -> Result<()> {
     if !cfg!(windows) {
         bail!("scheduling uses Windows Task Scheduler; on Linux or macOS add `whatgrew snap` to cron");
     }
-    let exe = std::env::current_exe()?;
     let args: Vec<String> = if remove {
         ["/Delete", "/TN", "whatgrew-snapshot", "/F"].map(String::from).to_vec()
     } else {
