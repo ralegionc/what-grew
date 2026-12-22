@@ -97,8 +97,12 @@ measures and explains.
 
 ## Install
 
-Download `whatgrew.exe` from Releases and put it anywhere on your PATH. It is one ~2 MB file
-with no installer and no runtime. Or build it:
+Download `whatgrew.exe` from [Releases](https://github.com/ralegionc/what-grew/releases) and
+double-click it. It is one ~2 MB file with no installer and no runtime. Windows may say
+"Windows protected your PC" because the file is not code-signed yet: click *More info*, then
+*Run anyway*. To keep it, click *Add to Start menu* in the app, or run `whatgrew install`.
+
+Or build it:
 
 ```powershell
 cargo install --git https://github.com/ralegionc/what-grew
@@ -122,6 +126,7 @@ whatgrew quarantine restore <batch>
 whatgrew quarantine purge <batch> --yes        # free the space for good
 whatgrew snap --purge-older 14d                # snapshot and auto-purge old batches
 whatgrew config --add-root D:\ --add-project-root D:\code
+whatgrew report               # sizes per category, no file names, to share in an issue
 ```
 
 Keys in the terminal view (`whatgrew tui`):
@@ -141,6 +146,21 @@ The big button in the browser app, `a` in the terminal view and `clean --suggest
   there, `chromium-1200` when `chromium-1228` is there, Gradle `8.2` caches next to `9.1.0`.
   Versions are compared as numbers, so 10 beats 9;
 - build folders in **projects untouched for 30 days** (configurable).
+
+Anything you put back from the Undo box is remembered and not suggested again for a year (it
+shows "you put this back on 12 Dec").
+
+**Need a set amount?** Type it next to *Pick for me* ("20 GB") and the app ticks the cheapest
+mix: safe items first, suggested ones first, then the longest-unused, and hands back anything
+not needed to reach the target. Nothing is removed until you press *Remove selected*.
+
+## Help improve it
+
+Run `whatgrew report` and paste the file into a
+[Scan report](https://github.com/ralegionc/what-grew/issues/new?template=scan-report.md) issue.
+It lists categories and sizes only, never file or folder names. If it ever suggested something
+you need, open a [Wrong suggestion](https://github.com/ralegionc/what-grew/issues/new?template=wrong-suggestion.md)
+issue.
 
 Large items you might still use, like Hugging Face models, are never suggested. You select
 those yourself.
@@ -244,7 +264,7 @@ rather than at the same time. Set `WHATGREW_TIMING=1` to see how long each area 
 
 Windows first. The code is meant to build on Linux and macOS, and the XDG and
 `~/Library/Caches` paths are included, but Task Scheduler and most rules are Windows-only.
-Not tested yet: `schedule` and `install` creating a real task and shortcut (only `--print` has been run). The exe is not code-signed yet, so Windows SmartScreen warns on first run.
+`install` and `install --remove` were tested end to end in a throwaway folder (copy, Start menu shortcut, removal). Not tested yet: the daily Task Scheduler entry they create. The exe is not code-signed yet, so Windows SmartScreen warns on first run.
 
 ## License
 

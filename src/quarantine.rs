@@ -245,7 +245,50 @@ pub fn restore(home: &Path, id: &str) -> Result<Outcome> {
     }
     finish(home, &b)?;
     crate::activity::log(home, "put back", out.bytes, out.done);
+    let back: Vec<PathBuf> = b.entries.iter().filter(|e| e.state == State::Restored).map(|e| e.original.clone()).collect();
+    remember_kept(home, &back);
     Ok(out)
+}
+
+// ---------- things you put back are not suggested again ----------
+
+fn kept_file(home: &Path) -> PathBuf {
+    home.join("kept.json")
+}
+
+/// Paths you put back from the Undo box (by path key), with when. Forgotten after a year.
+pub fn kept(home: &Path) -> std::collections::HashMap<String, chrono::DateTime<Utc>> {
+    let mut m: std::collections::HashMap<String, chrono::DateTime<Utc>> =
+        fs::read(kept_file(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    m.retain(|_, t| Utc::now() - *t < chrono::Duration::days(365));
+    m
+}
+
+fn remember_kept(home: &Path, back: &[PathBuf]) {
+    if back.is_empty() {
+        return;
+    }
+    let mut m = kept(home);
+    for p in back {
+        m.insert(crate::paths::key(p), Utc::now());
+    }
+    if let Ok(b) = serde_json::to_vec(&m) {
+        let _ = fs::write(kept_file(home), b);
+    }
+}
+
+/// Unsuggest items that contain something you put back, and say why.
+pub fn apply_kept(kept: &std::collections::HashMap<String, chrono::DateTime<Utc>>, f: &mut crate::rules::Found) {
+    if kept.is_empty() {
+        return;
+    }
+    for i in f.items.iter_mut() {
+        if let Some(t) = i.paths.iter().find_map(|p| kept.get(&crate::paths::key(p))) {
+            i.suggested = false;
+            let when = t.with_timezone(&chrono::Local).format("%d %b");
+            i.note = Some(format!("you put this back on {when}, so it is no longer suggested"));
+        }
+    }
 }
 
 /// Permanently delete what a batch still holds.
@@ -337,6 +380,14 @@ mod tests {
         let restored = cache.join(format!("pkg.restored-{id}"));
         assert_eq!(fs::read(restored.join("a.whl")).unwrap(), b"0123456789");
         assert!(list(home.path()).is_empty(), "fully restored batches are dropped");
+
+        // What you put back is remembered and no longer suggested.
+        let mut again = item(&cache, vec![cache.join("pkg")]);
+        again.suggested = true;
+        let mut f = crate::rules::Found { rule: crate::rules::find_rule("pip").unwrap(), roots: vec![], items: vec![again] };
+        apply_kept(&kept(home.path()), &mut f);
+        assert!(!f.items[0].suggested);
+        assert!(f.items[0].note.as_deref().unwrap().contains("put this back"));
 
         // Quarantine again and purge.
         let it2 = item(&cache, vec![restored.clone()]);

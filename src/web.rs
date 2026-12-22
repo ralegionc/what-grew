@@ -468,6 +468,7 @@ fn state_json(s: &Shared) -> Value {
                         "path": i.paths.first().map(|p| p.to_string_lossy().to_string()),
                         "bytes": i.bytes,
                         "used": fmt::ago(i.newest),
+                        "age_days": i.newest.and_then(|t| t.elapsed().ok()).map(|d| d.as_secs() / 86400),
                         "suggested": i.suggested && i.cleanable,
                         "cleanable": i.cleanable && r.safety != Safety::Manual,
                         "note": i.note,
@@ -812,7 +813,7 @@ fn handle(mut stream: TcpStream, state: State) {
             json!({"ok": true})
         }
         ("POST", "/api/install") => {
-            let r = match crate::install(false, false) {
+            let r = match crate::install(false, false, true) {
                 Ok(_) => json!({"ok": true, "text": "whatgrew is now in your Start menu, and measures your folders every day at 13:00. You will get a short note once a week if your disk grew a lot."}),
                 Err(e) => json!({"ok": false, "text": format!("Could not add it to the Start menu: {e}")}),
             };

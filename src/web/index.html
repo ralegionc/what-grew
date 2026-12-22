@@ -130,6 +130,12 @@
       <button class="primary" id="btn-free" disabled>Free up space</button>
     </div>
     <div class="status" id="status"></div>
+    <div class="row small" style="margin-top:12px;flex-wrap:wrap">
+      <span class="muted">Need a set amount, say for a game or an update?</span>
+      <input id="need" type="number" min="1" step="1" placeholder="20" style="width:70px;font:inherit;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)"> GB
+      <button id="btn-pick">Pick for me</button>
+      <span id="pick-note" class="muted"></span>
+    </div>
     <div class="summary hidden" id="summary"></div>
   </section>
 
@@ -413,6 +419,32 @@ $("btn-clean-sel").onclick = () => confirmClean([...selected]);
 $("btn-clear").onclick = () => { selected.clear(); render(); };
 $("btn-rescan").onclick = () => api("/api/scan", {}).then(refresh);
 $("btn-help").onclick = help;
+// "I need 20 GB": take the cheapest things first. Safe before re-download, suggested first,
+// then the longest-unused, until the target is reached. Only ticks boxes; nothing is removed yet.
+function pickFor(needBytes) {
+  const rank = { safe: 0, redownload: 1 };
+  const cands = allItems().filter(i => i.cleanable && i.group.safety in rank).sort((a, b) =>
+    rank[a.group.safety] - rank[b.group.safety] || (b.suggested - a.suggested) || ((b.age_days ?? 0) - (a.age_days ?? 0)) || b.bytes - a.bytes);
+  const keys = []; let got = 0;
+  for (const i of cands) { if (got >= needBytes) break; keys.push(i); got += i.bytes; }
+  // Then hand back anything not needed to stay at the target, costliest (re-download, biggest) first.
+  if (got >= needBytes) for (const i of [...keys].sort((a, b) => rank[b.group.safety] - rank[a.group.safety] || b.bytes - a.bytes))
+    if (got - i.bytes >= needBytes) { keys.splice(keys.indexOf(i), 1); got -= i.bytes; }
+  return { keys, got };
+}
+$("btn-pick").onclick = () => {
+  const gb = parseFloat($("need").value);
+  if (!(gb > 0)) { $("pick-note").textContent = "Type how many GB you need."; return; }
+  const { keys, got } = pickFor(gb * 1024 ** 3);
+  selected = new Set(keys.map(i => i.key));
+  keys.forEach(i => open.add(i.group.id));
+  const redl = keys.some(i => i.group.safety === "redownload");
+  $("pick-note").textContent = got >= gb * 1024 ** 3
+    ? `Ticked ${keys.length} items, ${size(got)}${redl ? ", some may need a re-download later" : ", all safe"}. Check them below, then press Remove selected.`
+    : `Only ${size(got)} can be removed by whatgrew. The blue items in the list explain where the rest could come from.`;
+  render(true);
+  $("selbar").scrollIntoView({ behavior: "smooth", block: "end" });
+};
 function neverTouch() { document.querySelector(".never").scrollIntoView({ behavior: "smooth", block: "center" }); }
 $("btn-tour").onclick = () => api("/api/tour-done", {}).then(refresh);
 $("btn-never-tour").onclick = neverTouch;

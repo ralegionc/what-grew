@@ -1,6 +1,6 @@
 [package]
 name = "whatgrew"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "See what grew on your disk since last week, then clean developer and ML caches safely, with undo."
 license = "MIT"

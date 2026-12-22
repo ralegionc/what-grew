@@ -49,6 +49,16 @@ enum Cmd {
         /// Show what would happen without doing it.
         #[arg(long)]
         print: bool,
+        /// Do not measure your folders every day (no Task Scheduler entry, no weekly note).
+        #[arg(long)]
+        no_daily: bool,
+    },
+    /// Write a report you can share to help improve whatgrew: sizes per category only, no file
+    /// or folder names. Changes nothing.
+    Report {
+        /// Where to save it.
+        #[arg(long, default_value = "whatgrew-report.txt")]
+        out: PathBuf,
     },
     /// Show this week's note now, if there is one (or a sample with --sample).
     Note {
@@ -168,7 +178,14 @@ fn main() -> Result<()> {
     match cli.cmd.unwrap_or(Cmd::Web { port: 0, no_open: false }) {
         Cmd::Web { port, no_open } => web::run(&home, &cfg, port, !no_open),
         Cmd::Tui => tui::run(&home, &cfg),
-        Cmd::Install { remove, print } => install(remove, print).map(|lines| lines.iter().for_each(|l| println!("{l}"))),
+        Cmd::Install { remove, print, no_daily } => install(remove, print, !no_daily).map(|lines| lines.iter().for_each(|l| println!("{l}"))),
+        Cmd::Report { out } => {
+            let text = report_text(&cfg);
+            fs::write(&out, &text)?;
+            print!("{text}");
+            println!("\nSaved to {}. It has sizes per category only, no file or folder names. Paste it into a new issue at https://github.com/ralegionc/what-grew/issues to help.", out.display());
+            Ok(())
+        }
         Cmd::Note { sample } => {
             match (sample, notify::weekly_text(&home)) {
                 (true, _) => notify::show("whatgrew", "Your disk grew 6.1 GB this week, mostly Ollama › updates_v2 (+1.9 GB). Open whatgrew to see what can go."),
@@ -327,7 +344,11 @@ pub fn discover(cfg: &Config, with_projects: bool) -> Vec<Found> {
 pub fn discover_each(cfg: &Config, with_projects: bool, on: impl Fn(Found) + Sync) {
     use rayon::prelude::*;
     let timing = std::env::var_os("WHATGREW_TIMING").is_some();
-    let on = &on;
+    let kept = quarantine::kept(&paths::data_dir());
+    let on = &|mut f: Found| {
+        quarantine::apply_kept(&kept, &mut f);
+        on(f)
+    };
     rayon::join(
         || {
             rules::RULES.par_iter().for_each(|r| {
@@ -355,6 +376,41 @@ pub fn discover_each(cfg: &Config, with_projects: bool, on: impl Fn(Found) + Syn
         },
     );
 }
+/// Anonymous scan summary: rule ids, counts and sizes. Never labels or paths, which can hold
+/// names of people, projects or files.
+pub fn report_text(cfg: &Config) -> String {
+    let t0 = Instant::now();
+    let found = discover(cfg, true);
+    let mut s = format!(
+        "whatgrew {} report\nsystem: {} {}\nscan: {:.1} s, {} categories found\n\n{:<16} {:<11} {:>6} {:>10} {:>10} {:>6}\n",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        t0.elapsed().as_secs_f64(),
+        found.len(),
+        "category",
+        "safety",
+        "items",
+        "size",
+        "suggested",
+        "notes"
+    );
+    for f in &found {
+        let sugg: u64 = f.items.iter().filter(|i| i.suggested).map(|i| i.bytes).sum();
+        let notes = f.items.iter().filter(|i| i.note.is_some()).count();
+        s += &format!(
+            "{:<16} {:<11} {:>6} {:>10} {:>10} {:>6}\n",
+            f.rule.id,
+            f.rule.safety.label(),
+            f.items.len(),
+            fmt::bytes(f.bytes()),
+            fmt::bytes(sugg),
+            notes
+        );
+    }
+    s
+}
+
 fn scan(cfg: &Config, items: bool, no_projects: bool, json: bool) -> Result<()> {
     let t0 = Instant::now();
     let found = discover(cfg, !no_projects);
@@ -522,7 +578,7 @@ pub fn is_installed() -> bool {
 }
 
 /// Install or remove; returns what was done (or would be, with `print`), in plain words.
-pub fn install(remove: bool, print: bool) -> Result<Vec<String>> {
+pub fn install(remove: bool, print: bool, daily: bool) -> Result<Vec<String>> {
     if !cfg!(windows) {
         bail!("install is for Windows; on Linux or macOS put whatgrew on your PATH");
     }
@@ -531,11 +587,15 @@ pub fn install(remove: bool, print: bool) -> Result<Vec<String>> {
     let mut said = vec![];
     if remove {
         said.push(format!("Remove the Start menu shortcut {}", lnk.display()));
-        said.push("Remove the daily whatgrew-snapshot task".into());
+        if daily {
+            said.push("Remove the daily whatgrew-snapshot task".into());
+        }
         said.push(format!("Remove {}", exe.display()));
         if !print {
             let _ = fs::remove_file(&lnk);
-            let _ = schedule("13:00", true, false, &exe);
+            if daily {
+                let _ = schedule("13:00", true, false, &exe);
+            }
             if exe != me {
                 let _ = fs::remove_file(&exe);
             }
@@ -544,7 +604,9 @@ pub fn install(remove: bool, print: bool) -> Result<Vec<String>> {
     }
     said.push(format!("Copy whatgrew to {}", exe.display()));
     said.push(format!("Add a Start menu shortcut {}", lnk.display()));
-    said.push("Measure your folders every day at 13:00 (Task Scheduler), with a note once a week if your disk grew".into());
+    if daily {
+        said.push("Measure your folders every day at 13:00 (Task Scheduler), with a note once a week if your disk grew".into());
+    }
     if print {
         return Ok(said);
     }
@@ -562,7 +624,9 @@ pub fn install(remove: bool, print: bool) -> Result<Vec<String>> {
     if !st.success() {
         bail!("could not create the Start menu shortcut");
     }
-    schedule("13:00", false, false, &exe)?;
+    if daily {
+        schedule("13:00", false, false, &exe)?;
+    }
     Ok(said)
 }
 
