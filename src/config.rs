@@ -25,6 +25,8 @@ pub struct Config {
     pub auto_empty_days: u64,
     /// Show a Windows notification once a week when the disk grew by 2 GB or more.
     pub weekly_note: bool,
+    /// Drive picked in the browser app ("C:"), or empty for all drives.
+    pub view_drive: String,
 }
 
 impl Default for Config {
@@ -39,6 +41,7 @@ impl Default for Config {
             keep_snapshots: 120,
             auto_empty_days: 7,
             weekly_note: true,
+            view_drive: String::new(),
         }
     }
 }

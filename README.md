@@ -22,6 +22,8 @@
 - **Yellow:** comes back when needed. The program will just have to download it again.
 - **Blue:** for your information only.
 
+**One drive at a time, if you like.** With more than one drive, a switch at the top shows **All drives**, only **C:** or only **D:**. At first it looks at your user folder. If another drive isn't measured yet, one click on **Check drive D: too** adds it.
+
 **You can undo it.** Nothing is deleted at once. It goes into an Undo box and stays there for 7 days. One click brings it back.
 
 It never touches documents, photos, passwords or anything it doesn't recognise.

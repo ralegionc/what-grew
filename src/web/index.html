@@ -86,6 +86,12 @@
   .faq dt { font-weight: 600; margin-top: 12px; }
   .faq dd { margin: 2px 0 0; color: var(--soft); }
   .hidden { display: none !important; }
+  .switch { display: flex; align-items: center; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--card); }
+  .seg button { border: none; border-radius: 0; padding: 8px 18px; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button[aria-pressed=true] { background: #2a5bd7; color: #fff; font-weight: 600; }
+  .cover { margin-top: 14px; padding: 12px 16px; border-radius: 12px; background: var(--amber-bg); }
   .summary { font-size: 17px; margin: 14px 0 0; padding: 12px 16px; border-radius: 12px; background: var(--blue-bg); }
   .tour { border-color: var(--accent); }
   .tour ol { margin: 8px 0 12px; padding-left: 22px; }
@@ -107,6 +113,11 @@
   </header>
 
   <div class="disks" id="disks"></div>
+  <div class="switch hidden" id="switch">
+    <span class="muted">Show</span>
+    <div class="seg" id="seg" role="group" aria-label="Which drive to show"></div>
+  </div>
+  <div class="cover hidden" id="cover"></div>
 
   <div id="toast"></div>
 
@@ -203,6 +214,9 @@ let S = null;                 // latest state from the app
 let selected = new Set();     // item keys the user ticked
 let open = new Set();         // group ids the user expanded
 let busy = false;
+let view = null;              // "" for all drives, or "C:"; null until the app has told us
+let G = [];                   // S.groups, limited to the drive being shown
+let sugg = 0;                 // bytes the big button would remove in this view
 
 const $ = id => document.getElementById(id);
 function el(tag, attrs = {}, ...kids) {
@@ -226,10 +240,39 @@ async function api(path, body) {
   return r.json();
 }
 
-function allItems() { return S ? S.groups.flatMap(g => g.items.map(i => ({ ...i, group: g }))) : []; }
+// The list, the big button, Pick for me and the ticks all work from G, so nothing on a
+// hidden drive can be counted or removed.
+function applyView() {
+  if (view === null) view = S.view || "";
+  if (view && !S.disks.some(d => d.drive === view)) view = "";
+  G = S.groups.map(g => {
+    const items = g.items.filter(i => !view || i.drive === view);
+    return { ...g, items, bytes: items.reduce((a, i) => a + i.bytes, 0) };
+  }).filter(g => g.items.length).sort((a, b) => b.bytes - a.bytes);
+  sugg = allItems().filter(i => i.suggested).reduce((a, i) => a + i.bytes, 0);
+  const live = new Set(allItems().map(i => i.key));
+  for (const k of [...selected]) if (!live.has(k)) selected.delete(k);
+}
+function setView(d) { view = d; $("pick-note").textContent = ""; render(true); api("/api/view", { drive: d }).catch(() => {}); }
+
+function renderSwitch() {
+  $("switch").classList.toggle("hidden", S.disks.length < 2);
+  const opts = [["", "All drives"], ...S.disks.map(d => [d.drive, d.drive])];
+  $("seg").replaceChildren(...opts.map(([d, label]) => el("button", { "aria-pressed": String(view === d), onclick: () => setView(d) }, label)));
+  const missing = S.disks.filter(d => !d.covered && (!view || d.drive === view)).map(d => d.drive);
+  $("cover").classList.toggle("hidden", !missing.length);
+  $("cover").replaceChildren(...missing.map(d => el("div", { class: "row", style: "flex-wrap:wrap" },
+    el("span", { class: "grow" }, `Drive ${d} is only partly checked: whatgrew does not measure its folders or look for old coding projects there yet.`),
+    el("button", { onclick: () => act("/api/add-drive", { drive: d }) }, `Check drive ${d} too`))));
+  const wait = !!S.scanning || S.snapshotting !== null || busy;
+  $("cover").querySelectorAll("button").forEach(b => b.disabled = wait);
+}
+
+function allItems() { return S ? G.flatMap(g => g.items.map(i => ({ ...i, group: g }))) : []; }
 
 function render(force) {
   if (!S) return;
+  applyView();
   // Disks
   $("disks").replaceChildren(...S.disks.map(d => {
     const used = (d.total - d.free) / d.total;
@@ -244,14 +287,16 @@ function render(force) {
 
   // Hero
   const scanning = S.scanning;
-  $("hero-size").textContent = S.groups.length || !scanning ? size(S.suggested) : "Checking…";
-  $("hero-detail").textContent = S.suggested > 0
+  $("hero-size").textContent = G.length || !scanning ? size(sugg) : "Checking…";
+  $("hero-label").textContent = view ? `You can safely free up on drive ${view}` : "You can safely free up";
+  $("hero-detail").textContent = sugg > 0
     ? "Leftovers that rebuild themselves, old versions replaced by newer ones, and packages in old coding projects. Nothing personal."
     : (scanning ? "" : "Nothing obvious to remove right now. Have a look at the list below.");
-  $("btn-free").disabled = !!scanning || S.suggested === 0 || busy;
-  $("btn-free").textContent = S.suggested > 0 ? `Free up ${size(S.suggested)}` : "Free up space";
-  $("summary").textContent = S.summary || "";
-  $("summary").classList.toggle("hidden", !S.summary);
+  $("btn-free").disabled = !!scanning || sugg === 0 || busy;
+  $("btn-free").textContent = sugg > 0 ? `Free up ${size(sugg)}` : "Free up space";
+  const why = S.summary[view] || "";
+  $("summary").textContent = why;
+  $("summary").classList.toggle("hidden", !why);
   $("tour").classList.toggle("hidden", !S.tour);
   $("install-card").classList.toggle("hidden", !S.can_install || S.installed);
   const st = [];
@@ -265,7 +310,8 @@ function render(force) {
 
   // Redraw a section only when its data changed, so clicks are never lost mid-redraw.
   const sel = [...selected].sort().join("\n") + busy + !!S.scanning;
-  const parts = { grew: JSON.stringify([S.grew, S.snapshotting === null]), groups: JSON.stringify(S.groups) + sel, undo: JSON.stringify([S.undo, S.activity]) };
+  const parts = { sw: JSON.stringify([view, S.disks.map(d => [d.drive, d.covered]), !!S.scanning, S.snapshotting === null, busy]), grew: JSON.stringify([S.grew[view], S.snapshotting === null]), groups: JSON.stringify(G) + sel, undo: JSON.stringify([S.undo, S.activity]) };
+  if (force || parts.sw !== drawn.sw) renderSwitch();
   if (force || parts.grew !== drawn.grew) renderGrew();
   if (force || parts.groups !== drawn.groups) { renderGroups(); renderSelection(); }
   if (force || parts.undo !== drawn.undo) { renderUndo(); renderActivity(); }
@@ -274,17 +320,19 @@ function render(force) {
 let drawn = {};
 
 function renderGrew() {
-  const g = S.grew;
+  const g = S.grew[view];
   if (!g) {
     $("grew-sub").textContent = S.snapshotting !== null && S.snapshotting !== undefined
-      ? "Measuring your folders for the first time. This takes about 20 seconds per 100 GB."
-      : "Not measured yet.";
+      ? "Measuring your folders for the first time. This can take a few minutes on a full drive."
+      : (view ? `The folders on drive ${view} have not been measured yet.` : "Not measured yet.");
     $("grew").replaceChildren();
     return;
   }
   $("grew-sub").textContent = g.mode === "compare"
     ? `Changes between ${g.from} and ${g.to}: ${g.total >= 0 ? "+" : "-"}${size(g.total)} in total.`
     : `New files from the last ${g.days} days (${size(g.total)}). Tomorrow this becomes a real before-and-after comparison.`;
+  $("grew-sub").textContent += ` Looks in ${g.looks_in.join(" and ")}.`;
+  if (g.waiting.length) $("grew-sub").textContent += ` Drive ${g.waiting.join(" and ")} joins this view after about a week of measurements; pick it at the top to see it now.`;
   const max = Math.max(1, ...g.changes.map(c => Math.abs(c.delta)));
   if (!g.changes.length) { $("grew").replaceChildren(el("p", { class: "muted" }, "No folder changed by more than 100 MB. Nice and steady.")); return; }
   $("grew").replaceChildren(...g.changes.map(c => el("div", { class: "grew-item" },
@@ -298,8 +346,8 @@ function renderGrew() {
 
 function renderGroups() {
   const box = $("groups");
-  if (!S.groups.length) { box.replaceChildren(el("p", { class: "muted" }, S.scanning ? "Looking around…" : "Nothing found.")); return; }
-  box.replaceChildren(...S.groups.map(g => {
+  if (!G.length) { box.replaceChildren(el("p", { class: "muted" }, S.scanning ? "Looking around…" : (view ? `Nothing found on drive ${view}.` : "Nothing found."))); return; }
+  box.replaceChildren(...G.map(g => {
     const cleanable = g.items.filter(i => i.cleanable);
     const ticked = cleanable.filter(i => selected.has(i.key)).length;
     const groupBox = cleanable.length ? el("input", {
@@ -332,8 +380,6 @@ function renderGroups() {
 
 function renderSelection() {
   const items = allItems().filter(i => selected.has(i.key));
-  // Forget ticks for items that no longer exist.
-  const live = new Set(allItems().map(i => i.key)); for (const k of [...selected]) if (!live.has(k)) selected.delete(k);
   $("selbar").classList.toggle("hidden", items.length === 0);
   $("sel-size").textContent = size(items.reduce((a, i) => a + i.bytes, 0)) + " selected";
   $("sel-count").textContent = `(${items.length} item${items.length === 1 ? "" : "s"})`;
@@ -441,7 +487,7 @@ $("btn-pick").onclick = () => {
   const redl = keys.some(i => i.group.safety === "redownload");
   $("pick-note").textContent = got >= gb * 1024 ** 3
     ? `Ticked ${keys.length} items, ${size(got)}${redl ? ", some may need a re-download later" : ", all safe"}. Check them below, then press Remove selected.`
-    : `Only ${size(got)} can be removed by whatgrew. The blue items in the list explain where the rest could come from.`;
+    : `Only ${size(got)} can be removed by whatgrew${view ? ` on drive ${view}` : ""}. The blue items in the list explain where the rest could come from.`;
   render(true);
   $("selbar").scrollIntoView({ behavior: "smooth", block: "end" });
 };

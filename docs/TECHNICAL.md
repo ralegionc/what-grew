@@ -28,6 +28,11 @@ can empty it right away to get the space back.
 Double-click `whatgrew.exe`. Your web browser opens a page that runs entirely on your own PC:
 
 - **How full your drives are**, as a bar per drive.
+- **A drive switch** (*All drives*, *C:*, *D:*) when there is more than one. It limits the big
+  button, *Pick for me*, the list and the growth section to that drive, and is remembered. The
+  Undo box always shows everything. *Check drive D: too* adds a drive that is not measured yet
+  (its folders and its old coding projects). A drive added later shows its new files first and
+  is compared once it has two measurements, so adding it never looks like sudden growth.
 - **One button**, "Free up 7.8 GB", that removes only the easy calls: leftovers apps rebuild by
   themselves, old versions replaced by newer ones, and packages in coding projects you have not
   opened for a month. A confirm box lists what goes, in plain words, before anything happens.
@@ -245,7 +250,7 @@ requests for more tools are welcome.
 ## Development
 
 ```powershell
-cargo test     # 27 tests, including one that runs the real web server and checks its security gates
+cargo test     # 29 tests, including one that runs the real web server and checks its security gates
 cargo clippy --all-targets -- -D warnings
 ```
 

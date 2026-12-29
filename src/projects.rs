@@ -32,6 +32,14 @@ const SKIP: &[&str] = &[
     "obj",
     "site-packages",
     "vendor",
+    // Installed programs and games, which can sit anywhere on a second drive.
+    "programs",
+    "resources",
+    "windows.old",
+    "windowsapps",
+    "steamlibrary",
+    "steamapps",
+    "xboxgames",
 ];
 
 /// Hidden folders (`.vscode`, `.cursor`, `.git`, `.cache`, ...) hold installed tools and

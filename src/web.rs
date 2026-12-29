@@ -272,7 +272,7 @@ pub(crate) fn friendly_path(p: &str) -> String {
         Some(r) => r.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect(),
         None => path.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect(),
     };
-    let parts: Vec<String> = parts.into_iter().filter(|s| !is_id(s)).collect();
+    let parts: Vec<String> = parts.into_iter().filter(|s| !is_id(s) && s != "\\" && s != "/").collect();
     let low: Vec<String> = parts.iter().map(|s| s.to_lowercase()).collect();
     if low.len() >= 3 && low[0] == "appdata" {
         let app = &parts[2];
@@ -281,6 +281,7 @@ pub(crate) fn friendly_path(p: &str) -> String {
     }
     match parts.len() {
         0 => p.to_string(),
+        1 if parts[0].ends_with(':') => format!("Drive {}", parts[0]),
         1 => parts[0].clone(),
         n => format!("{} › {}", parts[n - 2], parts[n - 1]),
     }
@@ -367,21 +368,76 @@ fn disks() -> Vec<Value> {
     }
 }
 
-fn grew_json(home: &Path) -> Value {
+/// "C:" for `C:\Users\me`; empty where there are no drive letters.
+fn drive_of(p: &Path) -> String {
+    let v = paths::volume(p);
+    if v.ends_with(':') {
+        v.trim_start_matches(r"\\?\").to_uppercase()
+    } else {
+        String::new()
+    }
+}
+
+fn on_drive(p: &Path, drive: &str) -> bool {
+    drive.is_empty() || drive_of(p) == drive
+}
+
+/// What grew, once per view: "" for all drives, then one entry per measured drive. Reading
+/// snapshots is slow and the page polls, so the result is kept until a new snapshot appears.
+fn grew_views(home: &Path) -> Value {
+    static LAST: Mutex<Option<(PathBuf, Value)>> = Mutex::new(None);
     let list = snapshot::list_in(&snapshot::dir_in(home));
-    let Some(newest) = list.last() else { return Value::Null };
-    let Ok(new) = snapshot::Snapshot::load(&newest.path) else { return Value::Null };
-    let min = 100 * 1024 * 1024;
-    let d = match snapshot::pick_base(&list, newest, chrono::Duration::days(7)) {
-        Some(base) if newest.taken_at - base.taken_at >= chrono::Duration::hours(12) => {
-            match snapshot::Snapshot::load(&base.path) {
-                Ok(old) => diff::diff(&old, &new, min),
-                Err(_) => return Value::Null,
-            }
+    let Some(newest) = list.last() else { return json!({}) };
+    if let Some((p, v)) = LAST.lock().unwrap().as_ref() {
+        if *p == newest.path {
+            return v.clone();
         }
-        _ if new.recent_days > 0 => diff::recent(&new, min),
-        _ => return Value::Null,
+    }
+    let Ok(new) = snapshot::Snapshot::load(&newest.path) else { return json!({}) };
+    let mut views = serde_json::Map::new();
+    views.insert(String::new(), grew_json(&list, newest, &new, ""));
+    for r in &new.roots {
+        let d = drive_of(Path::new(&r.path));
+        if !d.is_empty() && !views.contains_key(&d) {
+            let v = grew_json(&list, newest, &new, &d);
+            views.insert(d, v);
+        }
+    }
+    let v = Value::Object(views);
+    *LAST.lock().unwrap() = Some((newest.path.clone(), v.clone()));
+    v
+}
+
+/// The snapshot to compare with: about a week older, at least 12 hours older, and one that
+/// already measured this drive (a drive added yesterday has no week-old numbers).
+fn base_for(list: &[snapshot::SnapInfo], newest: &snapshot::SnapInfo, drive: &str) -> Option<snapshot::Snapshot> {
+    let first = snapshot::pick_base(list, newest, chrono::Duration::days(7))?;
+    list.iter()
+        .filter(|s| s.taken_at >= first.taken_at && newest.taken_at - s.taken_at >= chrono::Duration::hours(12))
+        .filter_map(|s| snapshot::Snapshot::load(&s.path).ok())
+        .find(|s| s.roots.iter().any(|r| on_drive(Path::new(&r.path), drive)))
+}
+
+fn grew_json(list: &[snapshot::SnapInfo], newest: &snapshot::SnapInfo, new: &snapshot::Snapshot, drive: &str) -> Value {
+    let min = 100 * 1024 * 1024;
+    let mut new = new.clone();
+    new.roots.retain(|r| on_drive(Path::new(&r.path), drive));
+    let mut d = match base_for(list, newest, drive) {
+        Some(old) => diff::diff(&old, &new, min),
+        None if new.recent_days > 0 => diff::recent(&new, min),
+        None => return Value::Null,
     };
+    if d.roots.is_empty() && new.recent_days > 0 {
+        d = diff::recent(&new, min); // the measured folders were changed in between
+    }
+    // Drives measured now that the older snapshot does not have, so the page can say so.
+    let mut waiting: Vec<String> = new
+        .roots
+        .iter()
+        .map(|r| drive_of(Path::new(&r.path)))
+        .filter(|n| !d.roots.iter().any(|r| drive_of(Path::new(&r.path)) == *n))
+        .collect();
+    waiting.dedup();
     let rule_roots = rules::all_roots();
     let total: i64 = d.roots.iter().map(|r| r.delta).sum();
     let changes: Vec<Value> = d
@@ -405,15 +461,23 @@ fn grew_json(home: &Path) -> Value {
         "to": when(d.to),
         "days": ((d.to - d.from).num_hours() as f64 / 24.0).round(),
         "total": total,
+        "looks_in": d.roots.iter().map(|r| r.path.clone()).collect::<Vec<_>>(),
+        "waiting": waiting,
         "changes": changes,
     })
 }
 
+/// Where an item lives. All paths of one item sit under its root, so they share a drive.
+fn item_path(i: &Item) -> &Path {
+    i.paths.first().unwrap_or(&i.root)
+}
+
 /// "Why is my disk full?" in one sentence: the biggest families of what we found, plus
 /// what grew the most lately.
-fn summary(found: &[Found], grew: &Value) -> String {
+fn summary(found: &[Found], grew: &Value, drive: &str) -> String {
     let mut fam: Vec<(String, u64)> = vec![];
     for f in found {
+        let bytes: u64 = f.items.iter().filter(|i| on_drive(item_path(i), drive)).map(|i| i.bytes).sum();
         let name = match f.rule.group {
             "AI models" => "AI models".to_string(),
             "Virtual disks" => "virtual disks (Docker, Linux)".to_string(),
@@ -422,8 +486,8 @@ fn summary(found: &[Found], grew: &Value) -> String {
             _ => format!("the {}", plain(f.rule).title.to_lowercase()),
         };
         match fam.iter_mut().find(|(n, _)| *n == name) {
-            Some(x) => x.1 += f.bytes(),
-            None => fam.push((name, f.bytes())),
+            Some(x) => x.1 += bytes,
+            None => fam.push((name, bytes)),
         }
     }
     fam.sort_by_key(|(_, b)| std::cmp::Reverse(*b));
@@ -444,8 +508,6 @@ fn summary(found: &[Found], grew: &Value) -> String {
 }
 
 fn state_json(s: &Shared) -> Value {
-    let mut suggested = 0u64;
-    let mut cleanable = 0u64;
     let groups: Vec<Value> = s
         .found
         .iter()
@@ -456,16 +518,11 @@ fn state_json(s: &Shared) -> Value {
                 .items
                 .iter()
                 .map(|i| {
-                    if i.suggested && i.cleanable {
-                        suggested += i.bytes;
-                    }
-                    if i.cleanable && r.safety != Safety::Manual {
-                        cleanable += i.bytes;
-                    }
                     json!({
                         "key": item_key(r, i),
                         "title": item_title(r, i),
                         "path": i.paths.first().map(|p| p.to_string_lossy().to_string()),
+                        "drive": drive_of(item_path(i)),
                         "bytes": i.bytes,
                         "used": fmt::ago(i.newest),
                         "age_days": i.newest.and_then(|t| t.elapsed().ok()).map(|d| d.as_secs() / 86400),
@@ -482,7 +539,6 @@ fn state_json(s: &Shared) -> Value {
                 "what": pl.what,
                 "safety": r.safety,
                 "safety_text": safety_text(r.safety),
-                "bytes": f.bytes(),
                 "commands": if r.safety == Safety::Manual { r.commands.to_vec() } else { vec![] },
                 "items": items,
             })
@@ -514,31 +570,88 @@ fn state_json(s: &Shared) -> Value {
         .take(8)
         .map(|e| json!({"when": ago_text(e.at), "what": e.what, "bytes": e.bytes, "count": e.count}))
         .collect();
-    let grew = grew_json(&s.home);
+    let grew = grew_views(&s.home);
+    let mut disks = disks();
+    let mut summaries = serde_json::Map::new();
+    summaries.insert(String::new(), summary(&s.found, &grew[""], "").into());
+    for d in disks.iter_mut() {
+        let letter = d["drive"].as_str().unwrap_or("").to_string();
+        summaries.insert(letter.clone(), summary(&s.found, &grew[letter.as_str()], &letter).into());
+        d["covered"] = covers(&s.cfg, &letter).into();
+    }
 
     json!({
         "scanning": s.scanning.as_ref().map(|(t, seen)| json!({"secs": t.elapsed().as_secs(), "done": seen.len(), "of": rules::RULES.len() + 1})),
         "snapshotting": s.snapping.map(|t| t.elapsed().as_secs()),
         "checked": s.scanned_at.map(ago_text),
-        "suggested": suggested,
-        "cleanable": cleanable,
         "held": held,
         "auto_empty_days": keep,
         "groups": groups,
         "undo": undo,
-        "summary": summary(&s.found, &grew),
+        "summary": summaries,
+        "view": s.cfg.view_drive,
         "grew": grew,
         "activity": activity,
         "freed_total": activity::freed(&events),
         "installed": crate::is_installed(),
         "can_install": cfg!(windows),
         "tour": !s.home.join("tour_seen").exists(),
-        "disks": disks(),
+        "disks": disks,
         "message": s.message.as_ref().map(|(m, err)| json!({"text": m, "error": err})),
     })
 }
 
+/// Are both a measured folder and a project folder configured on this drive?
+fn covers(cfg: &Config, drive: &str) -> bool {
+    [&cfg.roots, &cfg.project_roots].iter().all(|l| l.iter().any(|p| drive_of(p) == drive))
+}
+
 // ---------- actions ----------
+
+#[derive(Deserialize)]
+struct DriveReq {
+    drive: String,
+}
+
+/// Remember which drive the page shows. Only real drives (or "" for all) are accepted.
+fn do_view(state: &State, req: DriveReq) -> Value {
+    if !req.drive.is_empty() && !disks().iter().any(|d| d["drive"] == req.drive.as_str()) {
+        return json!({"ok": false, "text": "There is no such drive."});
+    }
+    let mut s = state.lock().unwrap();
+    s.cfg.view_drive = req.drive;
+    json!({"ok": s.cfg.save(&s.home).is_ok()})
+}
+
+/// Start measuring a drive that is not covered yet: its folders, and old projects on it.
+fn do_add_drive(state: &State, req: DriveReq) -> Value {
+    if !disks().iter().any(|d| d["drive"] == req.drive.as_str()) {
+        return json!({"ok": false, "text": "There is no such drive."});
+    }
+    {
+        let mut s = state.lock().unwrap();
+        if s.scanning.is_some() || s.snapping.is_some() {
+            return json!({"ok": false, "text": "Still checking your PC. Try again in a moment."});
+        }
+        // On the drive with your user folder, that folder is enough; elsewhere, the whole drive.
+        let root = match paths::home() {
+            Some(h) if drive_of(&h) == req.drive => h,
+            _ => PathBuf::from(format!("{}\\", req.drive)),
+        };
+        let mut cfg = s.cfg.clone();
+        for list in [&mut cfg.roots, &mut cfg.project_roots] {
+            if !list.iter().any(|p| drive_of(p) == req.drive) {
+                list.push(root.clone());
+            }
+        }
+        if let Err(e) = cfg.save(&s.home) {
+            return json!({"ok": false, "text": format!("Could not save that: {e}")});
+        }
+        s.cfg = cfg;
+    }
+    start_scan(state, true);
+    json!({"ok": true})
+}
 
 #[derive(Deserialize)]
 struct CleanReq {
@@ -671,9 +784,10 @@ fn do_reveal(state: &State, req: PathReq) -> Value {
     let known = {
         let s = state.lock().unwrap();
         s.found.iter().flat_map(|f| f.items.iter()).flat_map(|i| i.paths.iter()).any(|p| p.to_string_lossy() == req.path)
-            || grew_json(&s.home)["changes"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|c| c["path"].as_str() == Some(req.path.as_str())))
+            || grew_views(&s.home).as_object().is_some_and(|views| {
+                let mut changes = views.values().filter_map(|v| v["changes"].as_array()).flatten();
+                changes.any(|c| c["path"].as_str() == Some(req.path.as_str()))
+            })
     };
     if !known || !Path::new(&req.path).exists() {
         return json!({"ok": false, "text": "That folder is no longer there."});
@@ -805,6 +919,14 @@ fn handle(mut stream: TcpStream, state: State) {
         },
         ("POST", "/api/reveal") => match serde_json::from_value(body) {
             Ok(r) => do_reveal(&state, r),
+            Err(_) => json!({"ok": false, "text": "bad request"}),
+        },
+        ("POST", "/api/view") => match serde_json::from_value(body) {
+            Ok(r) => do_view(&state, r),
+            Err(_) => json!({"ok": false, "text": "bad request"}),
+        },
+        ("POST", "/api/add-drive") => match serde_json::from_value(body) {
+            Ok(r) => do_add_drive(&state, r),
             Err(_) => json!({"ok": false, "text": "bad request"}),
         },
         ("POST", "/api/tour-done") => {
@@ -992,6 +1114,11 @@ mod tests {
 
         let st = call("GET", "/api/state", &host, "tok", "");
         assert!(st.contains("Old temporary files"), "plain-language title");
+        // Only real drives can be shown or added.
+        for route in ["/api/view", "/api/add-drive"] {
+            let out = call("POST", route, &host, "tok", "{\"drive\":\"nope\"}");
+            assert!(out.contains("no such drive"), "{out}");
+        }
         let key = format!("temp|{}|{}", root.display(), root.join("junk").display()).replace('\\', "\\\\");
         let out = call("POST", "/api/clean", &host, "tok", &format!("{{\"keys\":[\"{key}\"]}}"));
         assert!(out.contains("\"ok\":true"), "{out}");
@@ -1009,5 +1136,51 @@ mod tests {
         assert!(st.contains("\"freed_total\":0") && st.contains("\"tour\":true"), "{st}");
         assert!(call("POST", "/api/tour-done", &host, "tok", "{}").contains("\"ok\":true"));
         assert!(call("GET", "/api/state", &host, "tok", "").contains("\"tour\":false"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drives_are_told_apart() {
+        assert_eq!(drive_of(Path::new(r"d:\x")), "D:");
+        assert!(on_drive(Path::new(r"C:\x"), "") && !on_drive(Path::new(r"C:\x"), "D:"));
+        assert_eq!(friendly_path(r"D:\"), "Drive D:");
+        assert_eq!(friendly_path(r"D:\Games"), "D: › Games");
+        let cfg = |r: &str, p: &str| Config { roots: vec![r.into()], project_roots: vec![p.into()], ..Config::default() };
+        assert!(covers(&cfg(r"D:\", r"D:\code"), "D:"));
+        assert!(!covers(&cfg(r"D:\", r"C:\Users\me"), "D:"), "projects on D: are not searched");
+    }
+
+    /// A drive added later is compared from its own first snapshot, not reported as growth.
+    #[cfg(windows)]
+    #[test]
+    fn a_new_drive_is_not_growth() {
+        use snapshot::{Rec, RootRec, Snapshot};
+        const GB: u64 = 1 << 30;
+        let home = tempfile::tempdir().unwrap();
+        let save = |days_ago: i64, roots: &[(&str, u64)]| {
+            let s = Snapshot {
+                version: 1,
+                taken_at: Utc::now() - chrono::Duration::days(days_ago),
+                min_bytes: 0,
+                max_depth: 9,
+                recent_days: 7,
+                roots: roots
+                    .iter()
+                    .map(|(p, b)| RootRec { path: p.to_string(), bytes: *b, files: 1, errors: 0, seconds: 0.0, recent: GB })
+                    .collect(),
+                dirs: roots.iter().map(|(p, b)| Rec { p: p.to_string(), b: *b, r: GB }).collect(),
+            };
+            s.save_in(&snapshot::dir_in(home.path())).unwrap();
+        };
+        save(9, &[(r"C:\u", 10 * GB)]);
+        save(2, &[(r"C:\u", 12 * GB), (r"D:\", 100 * GB)]);
+        let v = grew_views(home.path());
+        assert_eq!((v["C:"]["total"].as_u64(), v["C:"]["mode"].as_str()), (Some(2 * GB), Some("compare")));
+        assert_eq!((v["D:"]["total"].as_u64(), v["D:"]["mode"].as_str()), (Some(GB), Some("new-files")));
+        assert_eq!(v[""]["total"].as_u64(), Some(2 * GB), "100 GB on D: is not growth");
+        assert_eq!(v[""]["waiting"], json!(["D:"]));
+        save(0, &[(r"C:\u", 12 * GB), (r"D:\", 103 * GB)]);
+        let v = grew_views(home.path());
+        assert_eq!((v["D:"]["total"].as_u64(), v["D:"]["mode"].as_str()), (Some(3 * GB), Some("compare")));
     }
 }
