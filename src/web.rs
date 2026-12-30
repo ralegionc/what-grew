@@ -779,6 +779,13 @@ fn before_after(before: &[Value], after: &[Value]) -> String {
     out
 }
 
+/// Explorer needs the quotes around the path only. With the whole argument quoted, which is
+/// what `Command::arg` does when there is a space, it ignores it and opens Documents.
+#[cfg(windows)]
+fn select_arg(path: &str) -> String {
+    format!("/select,\"{path}\"")
+}
+
 /// Open Explorer at a path, but only one the page was shown (never an arbitrary path).
 fn do_reveal(state: &State, req: PathReq) -> Value {
     let known = {
@@ -790,10 +797,15 @@ fn do_reveal(state: &State, req: PathReq) -> Value {
             })
     };
     if !known || !Path::new(&req.path).exists() {
-        return json!({"ok": false, "text": "That folder is no longer there."});
+        let text = "That folder is no longer there. Click Check again to refresh the list.";
+        state.lock().unwrap().message = Some((text.into(), true));
+        return json!({"ok": false, "text": text});
     }
     #[cfg(windows)]
-    let r = std::process::Command::new("explorer.exe").arg(format!("/select,{}", req.path)).spawn();
+    let r = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer.exe").raw_arg(select_arg(&req.path)).spawn()
+    };
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg("-R").arg(&req.path).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -1136,6 +1148,12 @@ mod tests {
         assert!(st.contains("\"freed_total\":0") && st.contains("\"tour\":true"), "{st}");
         assert!(call("POST", "/api/tour-done", &host, "tok", "{}").contains("\"ok\":true"));
         assert!(call("GET", "/api/state", &host, "tok", "").contains("\"tour\":false"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn explorer_gets_quotes_around_the_path_only() {
+        assert_eq!(select_arg(r"D:\Github Uploads\data"), "/select,\"D:\\Github Uploads\\data\"");
     }
 
     #[cfg(windows)]

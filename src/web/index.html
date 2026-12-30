@@ -341,7 +341,7 @@ function renderGrew() {
       el("div", {}, c.name, c.kind === "gone" ? el("span", { class: "muted small" }, "  (removed)") : null),
       el("div", { class: "gbar", style: `width:${Math.max(2, 100 * Math.abs(c.delta) / max)}%;${c.delta < 0 ? "background:var(--green)" : ""}` }),
       el("div", { class: "path", title: c.path }, c.cause ? `${c.cause} · ${c.path}` : c.path)),
-    el("button", { class: "link small", onclick: () => api("/api/reveal", { path: c.path }) }, "Show folder"))));
+    el("button", { class: "link small", onclick: () => act("/api/reveal", { path: c.path }) }, "Show folder"))));
 }
 
 function renderGroups() {
@@ -370,7 +370,7 @@ function renderGroups() {
         return el("div", { class: "it" }, cb,
           el("div", { class: "grow" }, el("div", {}, i.title, i.suggested ? el("span", { class: "tag" }, "suggested") : null),
             i.note ? el("div", { class: "note" }, i.note.replace("superseded by", "replaced by newer")) : null),
-          !i.cleanable && i.path ? el("button", { class: "link small", onclick: () => api("/api/reveal", { path: i.path }) }, "Show") : el("span", { class: "muted small" }, i.used === "-" ? "" : `changed ${i.used}`),
+          !i.cleanable && i.path ? el("button", { class: "link small", onclick: () => act("/api/reveal", { path: i.path }) }, "Show") : el("span", { class: "muted small" }, i.used === "-" ? "" : `changed ${i.used}`),
           el("span", { class: "size" }, size(i.bytes)));
       }), g.items.length > 200 ? el("p", { class: "muted small" }, `…and ${g.items.length - 200} more`) : null));
     d.addEventListener("toggle", () => d.open ? open.add(g.id) : open.delete(g.id));

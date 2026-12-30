@@ -250,7 +250,7 @@ requests for more tools are welcome.
 ## Development
 
 ```powershell
-cargo test     # 29 tests, including one that runs the real web server and checks its security gates
+cargo test     # 30 tests, including one that runs the real web server and checks its security gates
 cargo clippy --all-targets -- -D warnings
 ```
 
